@@ -132,8 +132,7 @@ async def create_entry(workload_id: str, body: EntryInput, user=Depends(require_
     await active_customer(db, owner, work['customer_id'])
     if await ledger.is_archived(db, owner, 'workload', workload_id):
         raise HTTPException(409, 'Restore this workload before adding a month.')
-    if await ledger.one(db, 'SELECT id FROM billing_ledger WHERE owner_id=? AND workload_id=? AND period=?', (owner, workload_id, body.period)):
-        raise HTTPException(409, 'This workload already has an entry for that month. Edit or restore it instead.')
+    # More than one bill per subscription per month is allowed (usage + RI, split invoices...).
     key = str(uuid.uuid4())
     await db.execute(f'INSERT INTO billing_ledger(id,owner_id,customer_id,workload_id,{",".join(ledger.ENTRY_FIELDS)},distributor,distributor_invoice,billing_type,received_amount,received_on,updated_by) VALUES({",".join("?" for _ in range(20))})', (key, owner, work['customer_id'], workload_id, *values(body, ledger.ENTRY_FIELDS), body.distributor.strip(), body.distributor_invoice.strip(), body.billing_type, money_text(body.received_amount), body.received_on, user['user_id']))
     await ledger.audit(db, owner, user['user_id'], 'entry', key, 'create', {}, body.model_dump(mode='json'))
@@ -148,9 +147,6 @@ async def update_entry(entry_id: str, body: EntryInput, user=Depends(require_wor
     await active_customer(db, owner, before['customer_id'])
     if await ledger.is_archived(db, owner, 'entry', entry_id) or await ledger.is_archived(db, owner, 'workload', before['workload_id']):
         raise HTTPException(409, 'Restore the entry and its workload before editing.')
-    other = await ledger.one(db, 'SELECT id FROM billing_ledger WHERE owner_id=? AND workload_id=? AND period=? AND id<>?', (owner, before['workload_id'], body.period, entry_id))
-    if other:
-        raise HTTPException(409, 'That month already exists for this workload.')
     # Older screens send only some fields. Anything the caller did not send keeps
     # its stored value instead of silently resetting to the default.
     sent = body.model_fields_set

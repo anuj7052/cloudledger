@@ -292,7 +292,7 @@ export function CustomerHeader({ customer, summary, canEdit, actions }) {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          {canEdit && !customer.archived && <Link to={`/azure-billing/entries?customer=${id}`} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#ea580c] px-3 text-sm font-semibold text-white shadow-sm hover:bg-[#c2410c]"><ReceiptText className="h-4 w-4" />Add entry</Link>}
+          {canEdit && !customer.archived && <Link to={`/azure-billing/entries?customer=${id}`} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#ea580c] px-3 text-sm font-semibold text-white shadow-sm hover:bg-[#c2410c]"><ReceiptText className="h-4 w-4" />Add bill</Link>}
           {canEdit && !customer.archived && <Link to={`/azure-billing/entries?customer=${id}&mode=cn`} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-violet-500/40 px-3 text-sm font-medium text-violet-500 hover:bg-violet-500/10"><Undo2 className="h-4 w-4" />Credit note</Link>}
           {actions}
         </div>

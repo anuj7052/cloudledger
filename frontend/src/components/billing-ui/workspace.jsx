@@ -1,9 +1,8 @@
-import { Link } from 'react-router-dom';
-import { CostTabs } from '../Layout/CostNavigation';
+import { Link, NavLink, useLocation } from 'react-router-dom';
 import { SECTIONS } from '../../nav';
 
 const BILLING = SECTIONS.find(section => section.key === 'billing');
-import { Menu, ReceiptText } from 'lucide-react';
+import { Database, Link2, Menu, ReceiptText, ScrollText, Settings } from 'lucide-react';
 import { useNav } from '../../store/useNav';
 
 export const billingInput = 'mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
@@ -21,10 +20,56 @@ export function BillingTopbar() {
 
 export function BillingPage({ title, description, actions, children }) {
   return <div className="billing-workspace mx-auto max-w-screen-2xl space-y-6 p-4 text-slate-100 sm:p-6 lg:p-8">
-    <div className="rounded-xl border border-slate-800 bg-slate-900 px-2 py-1.5 shadow-sm"><CostTabs items={BILLING.items} label="Billing workspace" /></div>
+    <BillingTabs />
     {(title || actions) && <div className="flex flex-wrap items-start justify-between gap-4"><div><h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{title}</h1>{description && <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">{description}</p>}</div>{actions && <div className="flex flex-wrap gap-2">{actions}</div>}</div>}
     {children}
   </div>;
+}
+
+const tabClass = active => `inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c] ${
+  active ? 'bg-[#ffedd5] font-semibold text-[#9a3412] ring-1 ring-[#fdba74]' : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'}`;
+
+/** Main billing navigation: the everyday sections, with Settings set apart on the right. */
+export function BillingTabs() {
+  const { pathname } = useLocation();
+  const main = BILLING.items.filter(item => !item.settings);
+  const settings = BILLING.items.find(item => item.settings);
+  const inSettings = settings && [settings.to, ...(settings.also || [])].some(path => pathname === path);
+  return (
+    <div className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 p-1.5 shadow-sm">
+      <nav aria-label="Billing workspace" className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
+        {main.map(({ to, label, icon: Icon, end }) => (
+          <NavLink key={to} to={to} end={end} className={({ isActive }) => tabClass(isActive)}>
+            <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />{label}
+          </NavLink>
+        ))}
+      </nav>
+      {settings && <Link to={settings.to} aria-current={inSettings ? 'page' : undefined} className={`${tabClass(inSettings)} border-l border-slate-800`} title="Settings, Azure mapping and audit log">
+        <Settings className="h-4 w-4 shrink-0" aria-hidden="true" /><span className="hidden sm:inline">Settings</span>
+      </Link>}
+    </div>
+  );
+}
+
+const SETTINGS_TABS = [
+  ['/azure-billing/settings', 'Storage & extraction', Database],
+  ['/azure-billing/mapping', 'Azure mapping', Link2],
+  ['/azure-billing/audit', 'Audit log', ScrollText],
+];
+
+/** Sub-navigation shared by the three admin pages that live under Settings. */
+export function BillingSettingsTabs() {
+  const { pathname } = useLocation();
+  return (
+    <nav aria-label="Billing settings" className="flex gap-1 overflow-x-auto overflow-y-hidden border-b border-slate-800">
+      {SETTINGS_TABS.map(([to, label, Icon]) => (
+        <Link key={to} to={to} aria-current={pathname === to ? 'page' : undefined}
+          className={`-mb-px inline-flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-2.5 text-sm font-medium transition ${pathname === to ? 'border-[#ea580c] text-slate-100' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
+          <Icon className="h-4 w-4" aria-hidden="true" />{label}
+        </Link>
+      ))}
+    </nav>
+  );
 }
 
 export function BillingNotice({ children, error = false }) {

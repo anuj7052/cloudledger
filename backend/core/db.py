@@ -726,6 +726,8 @@ async def _init_postgres():
         for table, columns in billing_migrations.items():
             for column, ddl in columns.items():
                 await conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl}")
+        from services.billing_schema import POSTGRES_LEDGER_RELAX
+        await conn.execute(POSTGRES_LEDGER_RELAX)
         for ddl in note_schemas.values():
             await conn.execute(pg.translate_schema(ddl))
         from services.cost_notes_schema import MIGRATIONS as note_migrations
@@ -810,11 +812,12 @@ async def init_db():
         await db.execute(_SCHEMAS["cost_cache"])
         for ddl in billing_schemas.values():
             await db.execute(ddl)
-        for statement in billing_indexes:
-            await db.execute(statement)
-        from services.billing_schema import MIGRATIONS as billing_migrations
+        from services.billing_schema import MIGRATIONS as billing_migrations, relax_ledger_unique_sqlite
         for table, columns in billing_migrations.items():
             await _add_missing_columns(db, table, columns)
+        await relax_ledger_unique_sqlite(db, DB_PATH)
+        for statement in billing_indexes:
+            await db.execute(statement)
         for ddl in note_schemas.values():
             await db.execute(ddl)
         from services.cost_notes_schema import MIGRATIONS as note_migrations

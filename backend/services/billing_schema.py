@@ -58,8 +58,7 @@ SCHEMAS = {
         amount_basis TEXT NOT NULL DEFAULT 'unspecified', status TEXT NOT NULL DEFAULT 'recorded',
         source_import_id TEXT, source_row INTEGER, raw_cells TEXT NOT NULL DEFAULT '{}',
         revision INTEGER NOT NULL DEFAULT 1, updated_by TEXT NOT NULL,
-        created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP), updated_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
-        UNIQUE(owner_id,workload_id,period)
+        created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP), updated_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP)
     )""",
     "billing_extra_charges": """CREATE TABLE IF NOT EXISTS billing_extra_charges (
         id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id),
@@ -140,6 +139,7 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_billing_extra_owner ON billing_extra_charges(owner_id,customer_id,period)",
     "CREATE INDEX IF NOT EXISTS idx_billing_workloads_owner ON billing_workloads(owner_id,customer_id)",
     "CREATE INDEX IF NOT EXISTS idx_billing_ledger_owner ON billing_ledger(owner_id,customer_id,period)",
+    "CREATE INDEX IF NOT EXISTS idx_billing_ledger_workload_period ON billing_ledger(owner_id,workload_id,period)",
     "CREATE INDEX IF NOT EXISTS idx_billing_customer_owner ON billing_customers(owner_id)",
     "CREATE INDEX IF NOT EXISTS idx_billing_documents_customer ON billing_documents(owner_id,customer_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_billing_invoice_number ON billing_documents(owner_id,customer_id,kind,invoice_number) WHERE status='confirmed' AND invoice_number<>''",
@@ -158,3 +158,52 @@ MIGRATIONS = {
 
 # Distributors offered by default; any other name typed in is remembered.
 DEFAULT_DISTRIBUTORS = ("Savex", "Redington", "Tata", "Ingram", "Tech Data")
+
+
+# A subscription can have more than one bill in the same month (e.g. a usage
+# bill and a separate RI / marketplace bill). Databases created before this
+# carried UNIQUE(owner_id,workload_id,period) on billing_ledger. SQLite cannot
+# drop a table constraint, so the table is rebuilt once with identical columns
+# and every row copied across. A file copy of the database is taken first.
+LEDGER_UNIQUE = "UNIQUE(owner_id,workload_id,period)"
+
+
+async def relax_ledger_unique_sqlite(db, db_path):
+    import re
+    import shutil
+    async with db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='billing_ledger'") as cursor:
+        row = await cursor.fetchone()
+    if not row or LEDGER_UNIQUE not in re.sub(r"\s+", "", row[0]):
+        return False
+    await db.commit()
+    if db_path and db_path != ":memory:":
+        try:
+            shutil.copy2(db_path, f"{db_path}.before-multi-bill.bak")
+        except OSError:
+            pass
+    new_sql = re.sub(r",\s*UNIQUE\s*\(\s*owner_id\s*,\s*workload_id\s*,\s*period\s*\)", "", row[0])
+    new_sql = new_sql.replace("billing_ledger", "billing_ledger_rebuild", 1)
+    async with db.execute("SELECT COUNT(*) FROM billing_ledger") as cursor:
+        before = (await cursor.fetchone())[0]
+    await db.execute("PRAGMA foreign_keys=OFF")
+    try:
+        await db.execute("BEGIN")
+        await db.execute("DROP TABLE IF EXISTS billing_ledger_rebuild")
+        await db.execute(new_sql)
+        await db.execute("INSERT INTO billing_ledger_rebuild SELECT * FROM billing_ledger")
+        async with db.execute("SELECT COUNT(*) FROM billing_ledger_rebuild") as cursor:
+            after = (await cursor.fetchone())[0]
+        if after != before:
+            raise RuntimeError(f"billing_ledger rebuild copied {after} of {before} rows")
+        await db.execute("DROP TABLE billing_ledger")
+        await db.execute("ALTER TABLE billing_ledger_rebuild RENAME TO billing_ledger")
+        await db.execute("COMMIT")
+    except Exception:
+        await db.execute("ROLLBACK")
+        raise
+    finally:
+        await db.execute("PRAGMA foreign_keys=ON")
+    return True
+
+
+POSTGRES_LEDGER_RELAX = "ALTER TABLE billing_ledger DROP CONSTRAINT IF EXISTS billing_ledger_owner_id_workload_id_period_key"

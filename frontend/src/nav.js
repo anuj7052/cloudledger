@@ -2,8 +2,8 @@ import {
   Activity, AlertTriangle, Boxes, ClipboardList, Cpu, FileCode, Gauge,
   GitCompareArrows, KeyRound, LayoutDashboard, Lightbulb, Network,
   Plug, Scale,
-  ReceiptText, Search, Server, Settings, Shield, ShieldAlert, ShieldCheck, Trash2,
-  TrendingUp, UserCog, Users, Wallet, Link2,
+  ReceiptText, Search, Server, Settings, Shield, ShieldAlert, Trash2,
+  TrendingUp, UserCog, Users, Wallet,
 } from 'lucide-react';
 
 /**
@@ -52,33 +52,28 @@ export const SECTIONS = [
     // areas featured on the public landing page.
     publicProduct: false,
     items: [
+      // Four everyday sections plus Settings. Azure mapping and the audit log
+      // live inside Settings (their URLs still work) to keep the bar short.
       {
         to: '/azure-billing/dashboard', label: 'Dashboard', icon: LayoutDashboard, overview: true,
         blurb: 'Customer, distributor and usage totals with exact-date allocations and workspace-scoped access.',
       },
       {
-        to: '/azure-billing/entries', label: 'Add entry', icon: ReceiptText,
-        blurb: 'Customer, subscription, month, invoice number, our billing and distributor amounts.',
+        to: '/azure-billing', label: 'Customers', icon: Users, end: true,
+        blurb: 'Your customer book: billing, profit, dues, bills and documents for every account.',
       },
       {
-        to: '/azure-billing/mapping', label: 'Azure mapping', icon: Link2,
-        blurb: 'Link Azure subscriptions to billing customers so PO/BOQ notes show on the cost dashboard.',
+        to: '/azure-billing/entries', label: 'Entries', icon: ReceiptText,
+        blurb: 'Add bills, extra charges and distributor credit notes; several bills per month are fine.',
       },
       {
-        to: '/azure-billing/pending', label: 'Pending bills', icon: Wallet,
+        to: '/azure-billing/pending', label: 'Pending', icon: Wallet,
         blurb: 'Unpaid amounts by customer and month; approve and send reminder mails.',
       },
       {
-        to: '/azure-billing/audit', label: 'Audit log', icon: ShieldCheck,
-        blurb: 'Who changed what in Azure Billing, when and why, with an exportable audit report.',
-      },
-      {
-        to: '/azure-billing', label: 'Customers', icon: Users, end: true,
-        blurb: 'Manage customers, upload customer/distributor/usage bills and compare reviewed invoice totals.',
-      },
-      {
-        to: '/azure-billing/settings', label: 'Settings', icon: Settings,
-        blurb: 'Cloud document storage, invoice extraction and billing preferences.',
+        to: '/azure-billing/settings', label: 'Settings', icon: Settings, settings: true,
+        also: ['/azure-billing/mapping', '/azure-billing/audit'],
+        blurb: 'Document storage, Azure subscription mapping and the audit log.',
       },
     ],
   },

@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState } from 'react';
 import { Download, Loader2, ShieldCheck } from 'lucide-react';
 import { exportBillingAudit, fetchBillingAudit, listBillingCustomers } from '../api/client';
 import { errorMessage } from '../utils/apiError';
-import { BillingPage } from '../components/billing-ui/workspace';
+import { BillingPage, BillingSettingsTabs } from '../components/billing-ui/workspace';
 
 /* Who changed what in Azure Billing, when, and why. Read-only. */
 const ACTIONS = { create: 'Created', update: 'Edited', delete: 'Deleted', archive: 'Archived', restore: 'Restored', map: 'Mapped', import: 'Imported' };
@@ -32,8 +32,9 @@ export default function BillingAudit() {
     const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `billing-audit-${filters.from_date}-to-${filters.to_date}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return (
-    <BillingPage title="Audit log" description="Every change in Azure Billing: who, what, when and why. Records cannot be edited or deleted."
+    <BillingPage title="Settings" description="Every change in Azure Billing: who, what, when and why. Records cannot be edited or deleted."
       actions={<button type="button" onClick={download} className="inline-flex items-center gap-1.5 rounded-lg bg-[#ea580c] px-3 py-2 text-sm font-semibold text-[#ffffff]"><Download size={15} />Export audit report</button>}>
+      <BillingSettingsTabs />
       <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-800 bg-slate-900 p-4">
         <label className="text-xs text-slate-400">From<input type="date" className={`${ctl} mt-1 block`} value={filters.from_date} onChange={e => set({ from_date: e.target.value })} /></label>
         <label className="text-xs text-slate-400">To<input type="date" className={`${ctl} mt-1 block`} value={filters.to_date} onChange={e => set({ to_date: e.target.value })} /></label>

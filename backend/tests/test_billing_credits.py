@@ -109,3 +109,36 @@ async def test_deleting_customer_removes_its_credit_notes(db):
     await routes.delete_permanently('customer', c['id'], confirm_name='DELETE', user=USER, db=db)
     async with db.execute('SELECT COUNT(*) FROM billing_credit_notes') as cursor:
         assert (await cursor.fetchone())[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_two_bills_same_subscription_same_month(db):
+    c, w = await _customer(db)
+    second = await routes.create_entry(w['id'], routes.EntryInput(period='2026-05', currency='INR', invoice_number='INV-RI', customer_amount='300', distributor_amount='250', amount_basis='net', billing_type='Monthly RI'), USER, db)
+    ledger_rows = [e for e in (await routes.profile_ledger(c['id'], USER, db))['entries'] if e['period'] == '2026-05']
+    assert len(ledger_rows) == 2 and second['invoice_number'] == 'INV-RI'
+    report = await load(db, 1, date(2026, 5, 1), date(2026, 5, 31))
+    assert report['customers'][0]['customer_amount'] == '1300.00'
+    # Moving an entry onto a month that already has one is allowed too.
+    other = await routes.create_entry(w['id'], routes.EntryInput(period='2026-06', currency='INR', customer_amount='5'), USER, db)
+    moved = await routes.update_entry(other['id'], routes.EntryInput(period='2026-05', currency='INR', customer_amount='5', revision=other['revision']), USER, db)
+    assert moved['period'] == '2026-05'
+
+
+@pytest.mark.asyncio
+async def test_old_database_unique_rule_is_removed_without_losing_rows(tmp_path):
+    from services.billing_schema import relax_ledger_unique_sqlite
+    path = str(tmp_path / 'old.db')
+    async with aiosqlite.connect(path) as conn:
+        await conn.execute("CREATE TABLE billing_ledger (id TEXT PRIMARY KEY, owner_id INTEGER, workload_id TEXT, period TEXT, notes TEXT NOT NULL DEFAULT '', UNIQUE(owner_id,workload_id,period))")
+        await conn.execute("ALTER TABLE billing_ledger ADD COLUMN distributor TEXT NOT NULL DEFAULT ''")
+        await conn.executemany("INSERT INTO billing_ledger(id,owner_id,workload_id,period,notes,distributor) VALUES(?,?,?,?,?,?)", [(f'e{i}', 1, 'w', f'2026-0{i}', f'n{i}', 'Savex') for i in range(1, 6)])
+        await conn.commit()
+        assert await relax_ledger_unique_sqlite(conn, path)
+        assert not await relax_ledger_unique_sqlite(conn, path)
+        async with conn.execute('SELECT id,notes,distributor FROM billing_ledger ORDER BY id') as cur:
+            assert [tuple(r) for r in await cur.fetchall()] == [(f'e{i}', f'n{i}', 'Savex') for i in range(1, 6)]
+        await conn.execute("INSERT INTO billing_ledger(id,owner_id,workload_id,period) VALUES('dup',1,'w','2026-01')")
+        await conn.commit()
+    import os
+    assert os.path.exists(path + '.before-multi-bill.bak')
