@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowUpRight, Building2, Link2, CheckCircle2, Download, Plus, Search, Upload, Settings, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Building2, CalendarRange, FileText, Link2, CheckCircle2, Download, Layers, Plus, Upload, Settings } from 'lucide-react';
 import * as api from '../api/client';
 import { errorMessage } from '../utils/apiError';
 import { billingMoney, billingMonth, documentStatus } from '../utils/billingPresentation';
 import BillingLedger, { LedgerImport } from '../components/Common/BillingLedger';
 import BillingServices from '../components/Common/BillingServices';
 import AzureLinks, { CustomerAzureLinks } from '../components/Common/AzureLinks';
+import { CustomerDirectory, CustomerHeader, ProfileTabs } from '../components/billing-ui/crm';
 import { BillingPage, BillingNotice, BillingEmpty, billingInput as input, billingButton as primary, billingSecondary as secondary, billingPanel as panel } from '../components/billing-ui/workspace';
 
 async function viewFile(load, filename) {
@@ -52,12 +53,23 @@ function Review({ document, onSaved }) {
   </form>;
 }
 
+const BLANK_COMPANY = { name: '', company: '', contact_email: '', notes: '', phone: '', gstin: '', billing_address: '', account_manager: '', status: 'active', payment_terms: '' };
+
 function CompanyForm({ initial, onSave, busy, onCancel }) {
-  const [form, setForm] = useState(initial || { name: '', company: '', contact_email: '', notes: '' });
-  return <form className="space-y-5" onSubmit={e => { e.preventDefault(); onSave(form); }}>
-    <div className="grid gap-4 sm:grid-cols-2"><Field label="Customer name" required maxLength={150} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} /><Field label="Company / legal name" maxLength={200} value={form.company} onChange={e => setForm({ ...form, company: e.target.value })} /><Field label="Contact email" type="email" maxLength={254} value={form.contact_email} onChange={e => setForm({ ...form, contact_email: e.target.value })} /></div>
-    <label className="block text-sm text-slate-400">Notes<textarea className={input} rows={3} maxLength={4000} value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} /></label>
-    <div className="flex gap-3"><button className={primary} disabled={busy}>{busy ? 'Saving…' : initial ? 'Save company details' : 'Create customer'}</button>{onCancel && <button className={secondary} type="button" onClick={onCancel} disabled={busy}>Cancel</button>}</div>
+  const [form, setForm] = useState({ ...BLANK_COMPANY, ...Object.fromEntries(Object.entries(initial || {}).filter(([, v]) => v != null)) });
+  const bind = key => ({ value: form[key], onChange: e => setForm({ ...form, [key]: key === 'gstin' ? e.target.value.toUpperCase() : e.target.value }) });
+  return <form className="space-y-6" onSubmit={e => { e.preventDefault(); onSave(form); }}>
+    <fieldset className="space-y-4"><legend className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Identity</legend>
+      <div className="grid gap-4 sm:grid-cols-2"><Field label="Customer name" required maxLength={150} {...bind('name')} /><Field label="Company / legal name" maxLength={200} {...bind('company')} />
+        <label className="block text-sm text-slate-400">Status<select className={input} {...bind('status')}><option value="active">Active</option><option value="prospect">Prospect</option><option value="on_hold">On hold</option><option value="churned">Churned</option></select></label>
+        <Field label="GSTIN" maxLength={20} placeholder="e.g. 07AABCU9603R1ZM" {...bind('gstin')} /></div>
+    </fieldset>
+    <fieldset className="space-y-4"><legend className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Contact & account</legend>
+      <div className="grid gap-4 sm:grid-cols-2"><Field label="Contact email" type="email" maxLength={254} {...bind('contact_email')} /><Field label="Phone" type="tel" maxLength={40} {...bind('phone')} /><Field label="Account manager" maxLength={150} {...bind('account_manager')} /><Field label="Payment terms" maxLength={100} placeholder="e.g. Net 30" {...bind('payment_terms')} /></div>
+      <label className="block text-sm text-slate-400">Billing address<textarea className={input} rows={2} maxLength={1000} {...bind('billing_address')} /></label>
+    </fieldset>
+    <label className="block text-sm text-slate-400">Notes<textarea className={input} rows={3} maxLength={4000} {...bind('notes')} /></label>
+    <div className="flex gap-3"><button className={primary} disabled={busy}>{busy ? 'Saving…' : initial ? 'Save customer details' : 'Create customer'}</button>{onCancel && <button className={secondary} type="button" onClick={onCancel} disabled={busy}>Cancel</button>}</div>
   </form>;
 }
 
@@ -79,7 +91,7 @@ function StorageSettings({ settings, onReload }) {
 
 function FileScanIcon() { return <Upload className="mb-4 text-blue-400" size={24} />; }
 
-function CustomerProfile({ customer, settings, onCustomerChanged }) {
+function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
   const [params, setParams] = useSearchParams();
   const view = ['monthly', 'services', 'bills', 'details'].includes(params.get('view')) ? params.get('view') : 'monthly';
   const setView = next => setParams(previous => { const p = new URLSearchParams(previous); p.set('view', next); p.delete('review'); return p; });
@@ -102,14 +114,20 @@ function CustomerProfile({ customer, settings, onCustomerChanged }) {
   const refresh = () => { setReview(''); setRevision(v => v + 1); };
   const pending = data?.documents.filter(d => d.status === 'needs_review').length || 0;
   const documents = (data?.documents || []).filter(d => (showExcluded || d.status !== 'void') && (!onlyReview || d.status === 'needs_review'));
-  return <BillingPage title={customer.name} description={customer.contact_email || 'Monthly billing, invoices and company details.'} actions={<><Link className={secondary} to="/azure-billing"><ArrowLeft size={15} />All customers</Link><button className={secondary} disabled={busy} onClick={() => run(async () => saveFile(await api.exportBillingWorkbook(customer.id), 'billing-report.xlsx'))}><Download size={15} />Export report</button>{canEdit && <button className={primary} onClick={() => { setView('bills'); setUploading(true); }}><Plus size={16} />Upload bill</button>}</>}>
-    {!!customer.archived && <BillingNotice>This customer is archived. Restore it in Company details to make changes.</BillingNotice>}
+  const small = 'inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-700 px-3 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50';
+  return <BillingPage>
+    <nav aria-label="Breadcrumb" className="-mt-2 flex items-center gap-1.5 text-sm text-slate-500"><Link to="/azure-billing" className="inline-flex items-center gap-1 hover:text-[#ea580c]"><ArrowLeft size={14} />Customers</Link><span aria-hidden="true">/</span><span className="truncate text-slate-300">{customer.name}</span></nav>
+    <CustomerHeader customer={customer} summary={summary} canEdit={canEdit} actions={<>
+      {canEdit && <button className={small} onClick={() => { setView('bills'); setUploading(true); }}><Upload size={15} />Upload bill</button>}
+      <button className={small} disabled={busy} onClick={() => run(async () => saveFile(await api.exportBillingWorkbook(customer.id), 'billing-report.xlsx'))}><Download size={15} />Export</button>
+    </>} />
+    {!!customer.archived && <BillingNotice>This customer is archived. Restore it in Customer details to make changes.</BillingNotice>}
     {error && <BillingNotice error>{error}</BillingNotice>}{message && <BillingNotice>{message}</BillingNotice>}
     <CustomerAzureLinks customerId={customer.id} />
-    <nav aria-label="Customer sections" className="flex flex-wrap gap-2">{[['monthly', 'Monthly billing'], ['services', 'Services & POs'], ['bills', `Bills & uploads${pending ? ` (${pending} to check)` : ''}`], ['details', 'Company details']].map(([key, label]) => <button key={key} aria-pressed={view === key} onClick={() => setView(key)} className={view === key ? primary : secondary}>{label}</button>)}</nav>
+    <ProfileTabs value={view} onChange={setView} items={[['monthly', 'Monthly billing', CalendarRange], ['services', 'Services & POs', Layers], ['bills', 'Bills & uploads', FileText, pending], ['details', 'Customer details', Building2]]} />
     {view === 'monthly' && <BillingLedger customerId={customer.id} canEdit={canEdit} initialReview={params.get('review') === '1'} initialMonth={params.get('month') || ''} />}
     {view === 'services' && <BillingServices customerId={customer.id} canEdit={canEdit} />}
-    {view === 'details' && <section className={panel}><h2 className="mb-5 text-lg font-semibold">Company details</h2>{canEdit ? <CompanyForm key={customer.id} initial={{ name: customer.name, company: customer.company, contact_email: customer.contact_email, notes: customer.notes }} busy={busy} onSave={form => run(async () => { await api.updateBillingCustomer(customer.id, form); await onCustomerChanged(); setMessage('Company details saved.'); })} /> : <dl className="space-y-4 text-sm">{[['Company', customer.company], ['Contact', customer.contact_email], ['Notes', customer.notes]].map(([label, value]) => <div key={label}><dt className="text-slate-400">{label}</dt><dd className="mt-1 whitespace-pre-wrap">{value || 'Not entered'}</dd></div>)}</dl>}{settings.can_edit && <details className="mt-8 border-t border-slate-800 pt-5"><summary className="cursor-pointer text-sm text-slate-400">{customer.archived ? 'Restore customer' : 'Archive customer'}</summary><p className="mt-3 text-sm text-slate-400">Archived customers leave the active list. Their bills and history are kept, and they can be restored.</p><button className={`${secondary} mt-4`} disabled={busy} onClick={() => { if (customer.archived || window.confirm('Archive this customer? You can restore it later.')) run(async () => { await api.archiveBillingItem('customer', customer.id, !!customer.archived); await onCustomerChanged(); }); }}>{customer.archived ? 'Restore customer' : 'Archive customer'}</button></details>}</section>}
+    {view === 'details' && <section className={panel}><h2 className="mb-5 text-lg font-semibold">Customer details</h2>{canEdit ? <CompanyForm key={customer.id} initial={customer} busy={busy} onSave={form => run(async () => { await api.updateBillingCustomer(customer.id, form); await onCustomerChanged(); setMessage('Customer details saved.'); })} /> : <dl className="grid gap-4 text-sm sm:grid-cols-2">{[['Company', customer.company], ['Status', customer.status], ['Contact', customer.contact_email], ['Phone', customer.phone], ['GSTIN', customer.gstin], ['Account manager', customer.account_manager], ['Payment terms', customer.payment_terms], ['Billing address', customer.billing_address], ['Notes', customer.notes]].map(([label, value]) => <div key={label}><dt className="text-slate-400">{label}</dt><dd className="mt-1 whitespace-pre-wrap">{value || 'Not entered'}</dd></div>)}</dl>}{settings.can_edit && <details className="mt-8 border-t border-slate-800 pt-5"><summary className="cursor-pointer text-sm text-slate-400">{customer.archived ? 'Restore customer' : 'Archive customer'}</summary><p className="mt-3 text-sm text-slate-400">Archived customers leave the active list. Their bills and history are kept, and they can be restored.</p><button className={`${secondary} mt-4`} disabled={busy} onClick={() => { if (customer.archived || window.confirm('Archive this customer? You can restore it later.')) run(async () => { await api.archiveBillingItem('customer', customer.id, !!customer.archived); await onCustomerChanged(); }); }}>{customer.archived ? 'Restore customer' : 'Archive customer'}</button></details>}</section>}
     {view === 'bills' && <>
       {!data && !error && <p role="status">Loading bills…</p>}
       {uploading && canEdit && <form className={`${panel} space-y-5`} onSubmit={e => { e.preventDefault(); run(async () => { const form = new FormData(); form.append('file', file); form.append('kind', kind); form.append('period', period); const result = await api.uploadBillingDocument(customer.id, form, settings.connection?.provider); setMessage(result.duplicate ? 'This bill is already saved. No duplicate was added.' : 'Bill saved. Check the extracted amounts below.'); setRevision(v => v + 1); setReview(result.document.id); setUploading(false); setFile(null); setFileVersion(v => v + 1); setOnlyReview(false); }); }}><h2 className="text-lg font-semibold">Upload a bill</h2><div className="grid gap-4 sm:grid-cols-2"><label className="text-sm text-slate-400">Bill type<select className={input} value={kind} onChange={e => setKind(e.target.value)}>{Object.entries(TYPES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label><Field label="Billing month" type="month" required value={period} onChange={e => setPeriod(e.target.value)} /></div><label className="block rounded-xl border-2 border-dashed border-slate-700 p-6 text-center"><Upload className="mx-auto mb-3 text-blue-400" size={24} /><span className="block text-sm font-medium">Choose the original bill</span><span className="mt-1 block text-xs text-slate-400">PDF, photo, Excel or CSV · up to 10 MB · one invoice per file</span><input key={fileVersion} className="mx-auto mt-4 block max-w-full text-sm" type="file" required accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx" onChange={e => setFile(e.target.files[0] || null)} /></label>{!settings.connection && <BillingNotice>Document storage needs setup. Open Billing settings before uploading.</BillingNotice>}<div className="flex gap-3"><button className={primary} disabled={busy || !file || !settings.connection}>{busy ? 'Saving and reading bill…' : 'Save bill'}</button><button className={secondary} type="button" disabled={busy} onClick={() => setUploading(false)}>Cancel</button></div></form>}
@@ -130,17 +148,17 @@ export default function AzureBilling() {
   const [settings, setSettings] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [search, setSearch] = useState('');
   const [adding, setAdding] = useState(false);
-  const [showArchived, setShowArchived] = useState(false);
   const [importing, setImporting] = useState(false);
-  const load = useCallback(async () => { const [list, config] = await Promise.all([api.listBillingCustomers(), api.getBillingConnection()]); setCustomers(list.items); setSettings(config); }, []);
-  useEffect(() => { let live = true; Promise.all([api.listBillingCustomers(), api.getBillingConnection()]).then(([list, config]) => { if (live) { setCustomers(list.items); setSettings(config); } }).catch(err => { if (live) setError(errorMessage(err)); }); return () => { live = false; }; }, []);
+  const [summary, setSummary] = useState({});
+  const loadSummary = useCallback(() => api.getBillingCustomersSummary().then(d => setSummary(Object.fromEntries((d.items || []).map(r => [r.customer_id, r])))).catch(() => {}), []);
+  const load = useCallback(async () => { const [list, config] = await Promise.all([api.listBillingCustomers(), api.getBillingConnection()]); setCustomers(list.items); setSettings(config); loadSummary(); }, [loadSummary]);
+  useEffect(() => { let live = true; Promise.all([api.listBillingCustomers(), api.getBillingConnection()]).then(([list, config]) => { if (live) { setCustomers(list.items); setSettings(config); } }).catch(err => { if (live) setError(errorMessage(err)); }); loadSummary(); return () => { live = false; }; }, [loadSummary]);
   const run = async fn => { setBusy(true); setError(''); try { await fn(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); } };
   if (!settings) return <BillingPage title="Azure Billing" description="Your customer billing workspace.">{error ? <><BillingNotice error>{error}</BillingNotice><button className={secondary} onClick={() => run(load)}>Try again</button></> : <p role="status">Loading workspace…</p>}</BillingPage>;
   if (location.pathname.endsWith('/settings')) return <StorageSettings settings={settings} onReload={load} />;
   const customer = customers.find(item => item.id === id);
-  if (customer) return <CustomerProfile key={id} customer={customer} settings={settings} onCustomerChanged={load} />;
+  if (customer) return <CustomerProfile key={id} customer={customer} settings={settings} summary={summary[customer.id]} onCustomerChanged={load} />;
   const canDelete = !!settings.can_edit;
   const onDelete = item => {
     const typed = window.prompt(`Permanently delete "${item.name}", its subscriptions and all its monthly entries?\n\nThis cannot be undone. Type DELETE to confirm:`);
@@ -149,15 +167,13 @@ export default function AzureBilling() {
     run(async () => { const r = await api.deleteBillingItem('customer', item.id, 'DELETE'); await load(); setError(''); window.alert(`Deleted ${item.name} (${r.subscriptions} subscriptions, ${r.entries} monthly entries).`); });
   };
   if (params.get('map') === '1' || location.pathname.endsWith('/mapping')) return <BillingPage title="Azure mapping" description="Link Azure subscriptions to billing customers." actions={<Link className={secondary} to="/azure-billing"><ArrowLeft size={15} />All customers</Link>}><AzureLinks canEdit={!!settings.can_edit} /></BillingPage>;
-  const shown = customers.filter(item => (showArchived ? !!item.archived : !item.archived) && `${item.name} ${item.company} ${item.contact_email}`.toLowerCase().includes(search.trim().toLowerCase()));
-  return <BillingPage title="Customers" description="Choose a company to see its monthly billing or add a new bill." actions={settings.can_edit && <><Link className={secondary} to="/azure-billing/mapping"><Link2 size={16} />Map Azure subscriptions</Link><button className={secondary} onClick={() => setImporting(v => !v)}><Upload size={16} />Import spreadsheet</button><button className={primary} onClick={() => setAdding(v => !v)}><Plus size={16} />Add customer</button></>}>
+  const exportCsv = () => run(async () => saveFile(await api.exportBillingCustomersCsv(), 'customers.csv'));
+  return <BillingPage title="Customers" description="Your customer book: billing, profit, dues and credit notes for every account in one place." actions={settings.can_edit && <Link className={secondary} to="/azure-billing/mapping"><Link2 size={16} />Map Azure subscriptions</Link>}>
     {error && <BillingNotice error>{error}</BillingNotice>}{id && !customer && <BillingNotice error>That customer could not be found in this workspace.</BillingNotice>}
     {adding && settings.can_edit && <section className={panel}><h2 className="mb-5 text-lg font-semibold">New customer</h2><CompanyForm busy={busy} onCancel={() => setAdding(false)} onSave={async form => run(async () => { const created = await api.createBillingCustomer(form); await load(); setParams({ customer: created.id }); setAdding(false); })} /></section>}
     {importing && settings.can_edit && <LedgerImport onImported={load} />}
     {!settings.connection && <BillingNotice>Connect document storage before uploading bills. <Link to="/azure-billing/settings" className="text-blue-400 underline">Open settings</Link></BillingNotice>}
-    <div className="flex flex-wrap items-center justify-between gap-4"><label className="relative block w-full max-w-md"><Search className="pointer-events-none absolute left-3 top-3 text-slate-500" size={18} /><input aria-label="Search customers" placeholder="Search by company or contact…" className={`${input} mt-0 pl-10`} value={search} onChange={e => setSearch(e.target.value)} /></label><div className="flex items-center gap-4 text-sm text-slate-400"><span>{shown.length} {showArchived ? 'archived' : 'active'} customers</span><label><input type="checkbox" checked={showArchived} onChange={e => setShowArchived(e.target.checked)} /> Archived</label></div></div>
-    <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{shown.map(item => <Link key={item.id} to={`/azure-billing?customer=${encodeURIComponent(item.id)}`} className={`${panel} group transition hover:border-blue-500/60 focus-visible:ring-2 focus-visible:ring-blue-500`}><div className="flex items-start justify-between gap-3"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-blue-500/10 text-blue-400"><Building2 size={20} /></span><span className="flex items-center gap-1">{canDelete && <button type="button" aria-label={`Delete ${item.name}`} title="Delete customer" onClick={event => { event.preventDefault(); event.stopPropagation(); onDelete(item); }} className="rounded-md p-1.5 text-slate-500 hover:bg-red-500/10 hover:text-red-400 focus-visible:ring-2 focus-visible:ring-red-400"><Trash2 size={16} /></button>}<ArrowUpRight size={18} className="text-slate-500 group-hover:text-blue-400" /></span></div><h2 className="mt-4 text-base font-semibold leading-6">{item.name}</h2><p className="mt-2 text-sm text-slate-400">{item.contact_email || (item.company !== item.name ? item.company : '') || 'View monthly billing and invoices'}</p><p className="mt-5 text-sm font-medium text-blue-400">{item.archived ? 'Open archived customer' : 'Open customer'} →</p></Link>)}</div>
-    {!shown.length && <BillingEmpty title={search ? 'No matching customers' : showArchived ? 'No archived customers' : 'Add your first customer'} action={search ? <button className={secondary} onClick={() => setSearch('')}>Clear search</button> : null}>{search ? 'Try a different company name or contact.' : 'Customer profiles keep bills, monthly amounts and notes together.'}</BillingEmpty>}
+    <CustomerDirectory customers={customers} summary={summary} canEdit={canDelete} busy={busy} onAdd={() => { setAdding(v => !v); window.scrollTo({ top: 0, behavior: 'smooth' }); }} onImport={() => setImporting(v => !v)} onExport={exportCsv} onDelete={onDelete} />
     <p className="flex items-center gap-2 text-xs text-slate-500"><Settings size={14} />{settings.can_edit ? 'You can manage customers and bills.' : 'You have read-only access.'} Storage and extraction settings are separate from your billing records.</p>
   </BillingPage>;
 }

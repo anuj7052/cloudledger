@@ -920,6 +920,12 @@ export const importBillingLedger = form => api.post('/billing/ledger/import', fo
 export const listBillingExtraCharges = customer => api.get(`/billing/customers/${encodeURIComponent(customer)}/extra-charges`).then(r => r.data);
 export const createBillingExtraCharge = (customer, body) => api.post(`/billing/customers/${encodeURIComponent(customer)}/extra-charges`, body).then(r => r.data);
 export const deleteBillingExtraCharge = id => api.delete(`/billing/extra-charges/${encodeURIComponent(id)}`).then(r => r.data);
+export const updateBillingExtraChargeNotes = (id, notes) => api.put(`/billing/extra-charges/${encodeURIComponent(id)}/notes`, { notes }).then(r => r.data);
+export const listBillingCreditNotes = customer => api.get(`/billing/customers/${encodeURIComponent(customer)}/credit-notes`).then(r => r.data);
+export const createBillingCreditNote = (customer, body) => api.post(`/billing/customers/${encodeURIComponent(customer)}/credit-notes`, body).then(r => r.data);
+export const updateBillingCreditNote = (id, body) => api.put(`/billing/credit-notes/${encodeURIComponent(id)}`, body).then(r => r.data);
+export const deleteBillingCreditNote = id => api.delete(`/billing/credit-notes/${encodeURIComponent(id)}`).then(r => r.data);
+export const getBillingCustomersSummary = () => api.get('/billing/customers-summary').then(r => r.data);
 export const getBillingLedger = id => api.get(`/billing/customers/${encodeURIComponent(id)}/ledger`).then(r => r.data);
 export const saveBillingWorkload = (customer, id, body) => (id ? api.put(`/billing/workloads/${encodeURIComponent(id)}`, body) : api.post(`/billing/customers/${encodeURIComponent(customer)}/workloads`, body)).then(r => r.data);
 export const saveBillingEntry = (workload, id, body) => (id ? api.put(`/billing/ledger/entries/${encodeURIComponent(id)}`, body) : api.post(`/billing/workloads/${encodeURIComponent(workload)}/entries`, body)).then(r => r.data);

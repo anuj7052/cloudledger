@@ -330,6 +330,7 @@ async def delete_permanently(kind: Literal['customer', 'workload', 'entry'], ent
             workload_ids = [row[0] for row in await cursor.fetchall()]
         await db.execute('DELETE FROM billing_extra_charges WHERE owner_id=? AND customer_id=?', (owner, entity_id))
         await db.execute('DELETE FROM billing_combined_bills WHERE owner_id=? AND customer_id=?', (owner, entity_id))
+        await db.execute('DELETE FROM billing_credit_notes WHERE owner_id=? AND customer_id=?', (owner, entity_id))
         if await ledger.one(db, 'SELECT id FROM billing_service_files WHERE owner_id=? AND customer_id=?', (owner, entity_id)):
             raise HTTPException(409, 'This customer has service documents. Delete them in Services & POs first, or archive the customer.')
         await db.execute('DELETE FROM billing_service_notes WHERE owner_id=? AND service_id IN (SELECT id FROM billing_services WHERE owner_id=? AND customer_id=?)', (owner, owner, entity_id))
@@ -346,6 +347,8 @@ async def delete_permanently(kind: Literal['customer', 'workload', 'entry'], ent
             raise HTTPException(409, 'This subscription has service documents. Delete them in Services & POs first.')
         await db.execute('DELETE FROM billing_service_notes WHERE owner_id=? AND service_id IN (SELECT id FROM billing_services WHERE owner_id=? AND workload_id=?)', (owner, owner, entity_id))
         await db.execute('DELETE FROM billing_services WHERE owner_id=? AND workload_id=?', (owner, entity_id))
+        # Credit notes stay with the customer; they only lose the subscription tag.
+        await db.execute("UPDATE billing_credit_notes SET workload_id='' WHERE owner_id=? AND workload_id=?", (owner, entity_id))
         cursor = await db.execute('DELETE FROM billing_ledger WHERE owner_id=? AND workload_id=?', (owner, entity_id))
         removed = {'entries': cursor.rowcount}
         await db.execute('DELETE FROM billing_workloads WHERE owner_id=? AND id=?', (owner, entity_id))
@@ -389,10 +392,11 @@ class ExtraChargeInput(BaseModel):
     distributor: str = Field(default='', max_length=120)
     distributor_amount: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4, allow_inf_nan=False)
     distributor_invoice: str = Field(default='', max_length=200)
+    notes: str = Field(default='', max_length=4000)
 
 
 def extra_output(row):
-    return {k: row[k] for k in ('id', 'customer_id', 'period', 'charge_type', 'description', 'invoice_number', 'amount', 'currency', 'amount_basis', 'distributor', 'distributor_amount', 'distributor_invoice', 'created_at')}
+    return {k: row[k] for k in ('id', 'customer_id', 'period', 'charge_type', 'description', 'invoice_number', 'amount', 'currency', 'amount_basis', 'distributor', 'distributor_amount', 'distributor_invoice', 'notes', 'created_at')}
 
 
 @router.get('/customers/{customer_id}/extra-charges')
@@ -408,8 +412,8 @@ async def create_extra_charge(customer_id: str, body: ExtraChargeInput, user=Dep
     owner = user['account_id']
     await active_customer(db, owner, customer_id)
     key = str(uuid.uuid4())
-    await db.execute('INSERT INTO billing_extra_charges(id,owner_id,customer_id,period,charge_type,description,invoice_number,amount,currency,amount_basis,distributor,distributor_amount,distributor_invoice,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                     (key, owner, customer_id, body.period, body.charge_type, body.description.strip(), body.invoice_number.strip(), str(body.amount), body.currency, body.amount_basis, body.distributor.strip(), None if body.distributor_amount is None else str(body.distributor_amount), body.distributor_invoice.strip(), user['user_id']))
+    await db.execute('INSERT INTO billing_extra_charges(id,owner_id,customer_id,period,charge_type,description,invoice_number,amount,currency,amount_basis,distributor,distributor_amount,distributor_invoice,notes,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                     (key, owner, customer_id, body.period, body.charge_type, body.description.strip(), body.invoice_number.strip(), str(body.amount), body.currency, body.amount_basis, body.distributor.strip(), None if body.distributor_amount is None else str(body.distributor_amount), body.distributor_invoice.strip(), body.notes.strip(), user['user_id']))
     await ledger.audit(db, owner, user['user_id'], 'extra_charge', key, 'create', {}, body.model_dump(mode='json'))
     await db.commit()
     async with db.execute('SELECT * FROM billing_extra_charges WHERE id=?', (key,)) as cursor:
@@ -429,7 +433,7 @@ async def delete_extra_charge(charge_id: str, user=Depends(require_workspace_adm
     return {'deleted': True}
 
 
-AUDIT_LABELS = {'customer': 'Customer', 'workload': 'Subscription', 'entry': 'Monthly entry', 'extra_charge': 'Extra charge',
+AUDIT_LABELS = {'customer': 'Customer', 'workload': 'Subscription', 'entry': 'Monthly entry', 'extra_charge': 'Extra charge', 'credit_note': 'Credit note (CN)',
                 'combined_bill': 'Tenant bill', 'service': 'PO / service', 'service_file': 'PO / BOQ document', 'service_note': 'PO note', 'document': 'Bill / invoice upload', 'reminder': 'Payment reminder mail',
                 'azure_link': 'Azure mapping', 'import': 'Import'}
 SKIP = {'revision', 'updated_at', 'created_at', 'updated_by', 'owner_id', 'id', 'raw_cells', 'source_import_id', 'source_row'}

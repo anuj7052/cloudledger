@@ -107,6 +107,16 @@ SCHEMAS = {
         lines TEXT NOT NULL DEFAULT '[]', received_amount TEXT, payment_status TEXT NOT NULL DEFAULT '',
         created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP)
     )""",
+    "billing_credit_notes": """CREATE TABLE IF NOT EXISTS billing_credit_notes (
+        id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id),
+        customer_id TEXT NOT NULL REFERENCES billing_customers(id),
+        workload_id TEXT NOT NULL DEFAULT '', period TEXT NOT NULL,
+        distributor TEXT NOT NULL DEFAULT '', cn_number TEXT NOT NULL DEFAULT '', cn_date TEXT NOT NULL DEFAULT '',
+        amount TEXT NOT NULL, currency TEXT NOT NULL DEFAULT 'INR', amount_basis TEXT NOT NULL DEFAULT 'net',
+        reason TEXT NOT NULL DEFAULT 'Other', notes TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
+        updated_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP)
+    )""",
     "billing_reminders": """CREATE TABLE IF NOT EXISTS billing_reminders (
         id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id),
         customer_id TEXT NOT NULL, sent_to TEXT NOT NULL, subject TEXT NOT NULL,
@@ -126,6 +136,7 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_billing_services_owner ON billing_services(owner_id,customer_id,workload_id)",
     "CREATE INDEX IF NOT EXISTS idx_billing_service_files ON billing_service_files(owner_id,service_id)",
     "CREATE INDEX IF NOT EXISTS idx_billing_service_notes ON billing_service_notes(owner_id,service_id)",
+    "CREATE INDEX IF NOT EXISTS idx_billing_credit_owner ON billing_credit_notes(owner_id,customer_id,period)",
     "CREATE INDEX IF NOT EXISTS idx_billing_extra_owner ON billing_extra_charges(owner_id,customer_id,period)",
     "CREATE INDEX IF NOT EXISTS idx_billing_workloads_owner ON billing_workloads(owner_id,customer_id)",
     "CREATE INDEX IF NOT EXISTS idx_billing_ledger_owner ON billing_ledger(owner_id,customer_id,period)",
@@ -139,7 +150,10 @@ MIGRATIONS = {
     "billing_changes": {"reason": "TEXT NOT NULL DEFAULT ''"},
     "billing_ledger": {"distributor": "TEXT NOT NULL DEFAULT ''", "distributor_invoice": "TEXT NOT NULL DEFAULT ''", "billing_type": "TEXT NOT NULL DEFAULT 'Azure usage'", "received_amount": "TEXT", "received_on": "TEXT NOT NULL DEFAULT ''"},
     "billing_workloads": {"owner": "TEXT NOT NULL DEFAULT ''"},
-    "billing_extra_charges": {"distributor": "TEXT NOT NULL DEFAULT ''", "distributor_amount": "TEXT", "distributor_invoice": "TEXT NOT NULL DEFAULT ''"},
+    "billing_extra_charges": {"distributor": "TEXT NOT NULL DEFAULT ''", "distributor_amount": "TEXT", "distributor_invoice": "TEXT NOT NULL DEFAULT ''", "notes": "TEXT NOT NULL DEFAULT ''"},
+    # CRM profile fields. Added columns only: existing customer rows keep every value.
+    "billing_customers": {"phone": "TEXT NOT NULL DEFAULT ''", "gstin": "TEXT NOT NULL DEFAULT ''", "billing_address": "TEXT NOT NULL DEFAULT ''",
+                          "account_manager": "TEXT NOT NULL DEFAULT ''", "status": "TEXT NOT NULL DEFAULT 'active'", "payment_terms": "TEXT NOT NULL DEFAULT ''"},
 }
 
 # Distributors offered by default; any other name typed in is remembered.

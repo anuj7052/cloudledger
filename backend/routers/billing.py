@@ -45,6 +45,17 @@ class CustomerInput(BaseModel):
     company: str = Field(default="", max_length=200)
     contact_email: str = Field(default="", max_length=254)
     notes: str = Field(default="", max_length=4000)
+    # CRM fields. None means "not sent": update keeps the stored value, so older
+    # callers that only send name/company/email/notes never blank them.
+    phone: str | None = Field(default=None, max_length=40)
+    gstin: str | None = Field(default=None, max_length=20)
+    billing_address: str | None = Field(default=None, max_length=1000)
+    account_manager: str | None = Field(default=None, max_length=150)
+    status: Literal["active", "prospect", "on_hold", "churned"] | None = None
+    payment_terms: str | None = Field(default=None, max_length=100)
+
+
+CRM_FIELDS = ("phone", "gstin", "billing_address", "account_manager", "status", "payment_terms")
 
 
 class ConnectionInput(BaseModel):
@@ -130,7 +141,9 @@ async def customers(user=Depends(get_current_user), db=Depends(get_db)):
 @router.post("/customers", status_code=201)
 async def create_customer(body: CustomerInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
     key = str(uuid.uuid4())
-    await db.execute("INSERT INTO billing_customers(id,owner_id,name,company,contact_email,notes) VALUES(?,?,?,?,?,?)", (key, user["account_id"], body.name.strip(), body.company, body.contact_email, body.notes))
+    crm = {f: getattr(body, f) for f in CRM_FIELDS if getattr(body, f) is not None}
+    columns = ["id", "owner_id", "name", "company", "contact_email", "notes", *crm]
+    await db.execute(f"INSERT INTO billing_customers({','.join(columns)}) VALUES({','.join('?' * len(columns))})", (key, user["account_id"], body.name.strip(), body.company, body.contact_email, body.notes, *[v.strip() for v in crm.values()]))
     await ledger.audit(db, user['account_id'], user['user_id'], 'customer', key, 'create', {}, {**body.model_dump(), 'customer_id': key})
     await db.commit()
     return await customer_for(db, user["account_id"], key)
@@ -139,8 +152,10 @@ async def create_customer(body: CustomerInput, user=Depends(require_workspace_ad
 @router.put("/customers/{customer_id}")
 async def update_customer(customer_id: str, body: CustomerInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
     previous = await customer_for(db, user["account_id"], customer_id)
-    await db.execute("UPDATE billing_customers SET name=?,company=?,contact_email=?,notes=? WHERE id=? AND owner_id=?", (body.name.strip(), body.company, body.contact_email, body.notes, customer_id, user["account_id"]))
-    await ledger.audit(db, user['account_id'], user['user_id'], 'customer', customer_id, 'update', previous, body.model_dump())
+    crm = {f: getattr(body, f).strip() for f in CRM_FIELDS if getattr(body, f) is not None}
+    assignments = ",".join(f"{f}=?" for f in ["name", "company", "contact_email", "notes", *crm])
+    await db.execute(f"UPDATE billing_customers SET {assignments} WHERE id=? AND owner_id=?", (body.name.strip(), body.company, body.contact_email, body.notes, *crm.values(), customer_id, user["account_id"]))
+    await ledger.audit(db, user['account_id'], user['user_id'], 'customer', customer_id, 'update', previous, body.model_dump(exclude_none=True))
     await db.commit()
     return await customer_for(db, user["account_id"], customer_id)
 

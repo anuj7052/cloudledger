@@ -20,7 +20,7 @@ def overlap(period, start, end):
     return count, days
 
 
-def aggregate(customers, workloads, records, start, end, currency, source, extras=()):
+def aggregate(customers, workloads, records, start, end, currency, source, extras=(), credits=()):
     """Totals are summed from the same unrounded rows as the customer table.
 
     Date endpoints are inclusive. We know monthly totals, not daily usage.
@@ -35,7 +35,7 @@ def aggregate(customers, workloads, records, start, end, currency, source, extra
                      **{f: None for f in FIELDS}, 'record_count': 0, 'review_count': 0,
                      'unallocated_count': 0, 'missing_count': 0, 'prorated_count': 0,
                      'workload_count': sum(w['customer_id'] == c['id'] for w in workloads),
-                     'extra_amount': None, 'received_amount': None, '_bases': set(), '_paired': True} for c in customers}
+                     'extra_amount': None, 'credit_amount': None, 'received_amount': None, '_bases': set(), '_paired': True} for c in customers}
     monthly = {}
     relevant = []
     by_distributor = {}
@@ -109,6 +109,23 @@ def aggregate(customers, workloads, records, start, end, currency, source, extra
             name = str(extra.get('distributor') or '').strip() or 'Not set'
             by_distributor[name] = by_distributor.get(name, ZERO) + cost
             per = dist_customers.setdefault(name, {}); per[extra['customer_id']] = per.get(extra['customer_id'], ZERO) + cost
+    for credit in credits:
+        # A distributor credit note lowers our cost for that month. Like extra
+        # charges it has no daily shape, so it counts only for whole months.
+        if credit['customer_id'] not in names or (selected and credit['currency'] != selected):
+            continue
+        days, month_days = overlap(credit['period'], start, end)
+        if not days or days != month_days:
+            continue
+        value = Decimal(credit['amount'])
+        row = rows[credit['customer_id']]
+        row['credit_amount'] = (row['credit_amount'] or ZERO) + value
+        row['distributor_amount'] = (row['distributor_amount'] or ZERO) - value
+        bucket = monthly.setdefault(credit['period'], {'period': credit['period'], 'selected_days': days, 'calendar_days': month_days, **{f: None for f in FIELDS}})
+        bucket['distributor_amount'] = (bucket['distributor_amount'] or ZERO) - value
+        name = str(credit.get('distributor') or '').strip() or 'Not set'
+        by_distributor[name] = by_distributor.get(name, ZERO) - value
+        per = dist_customers.setdefault(name, {}); per[credit['customer_id']] = per.get(credit['customer_id'], ZERO) - value
     if source == 'invoices':
         for row in rows.values():
             periods = {r['period'] for r in relevant if r['customer_id'] == row['customer_id'] and (r.get('customer_amount') is not None or r.get('distributor_amount') is not None)}
@@ -117,7 +134,8 @@ def aggregate(customers, workloads, records, start, end, currency, source, extra
                 and any(r['customer_id'] == row['customer_id'] and r['period'] == p and r.get('distributor_amount') is not None and r['status'] == 'confirmed' for r in relevant)
                 for p in periods)
     values = list(rows.values())
-    totals = {'received_amount': sum((r['received_amount'] for r in values if r['received_amount'] is not None), ZERO) if any(r['received_amount'] is not None for r in values) else None, 'extra_amount': sum((r['extra_amount'] for r in values if r['extra_amount'] is not None), ZERO) if any(r['extra_amount'] is not None for r in values) else None}
+    totals = {'received_amount': sum((r['received_amount'] for r in values if r['received_amount'] is not None), ZERO) if any(r['received_amount'] is not None for r in values) else None, 'extra_amount': sum((r['extra_amount'] for r in values if r['extra_amount'] is not None), ZERO) if any(r['extra_amount'] is not None for r in values) else None,
+              'credit_amount': sum((r['credit_amount'] for r in values if r['credit_amount'] is not None), ZERO) if any(r['credit_amount'] is not None for r in values) else None}
     totals.update({f: sum((r[f] for r in values if r[f] is not None), ZERO) if any(r[f] is not None for r in values) else None for f in FIELDS})
     for row in values:
         row['profit'] = row['customer_amount'] - row['distributor_amount'] if len(row['_bases']) <= 1 and row['_bases'] <= {'net', 'gross'} and row['_paired'] and not row['review_count'] and not row['unallocated_count'] and row['customer_amount'] is not None and row['distributor_amount'] is not None else None
@@ -126,7 +144,7 @@ def aggregate(customers, workloads, records, start, end, currency, source, extra
     totals['profit'] = sum((r['profit'] for r in contributors), ZERO) if contributors and all(r['profit'] is not None for r in contributors) else None
     mixed = not selected and len(currencies) > 1
     def public(row):
-        return {k: None if mixed and k in (*FIELDS, 'profit', 'extra_amount', 'received_amount') else money(v) if isinstance(v, Decimal) else v for k, v in row.items() if not k.startswith('_')}
+        return {k: None if mixed and k in (*FIELDS, 'profit', 'extra_amount', 'credit_amount', 'received_amount') else money(v) if isinstance(v, Decimal) else v for k, v in row.items() if not k.startswith('_')}
     return {
         'from_date': start.isoformat(), 'to_date': end.isoformat(), 'days': (end - start).days + 1,
         'source': source, 'currency': selected or None, 'currencies': currencies,
@@ -185,4 +203,9 @@ async def load(db, owner, start, end, currency='', source='ledger', customer_id=
                 for line in _json.loads(r['lines'] or '[]'):
                     extras.append({'customer_id': r['customer_id'], 'period': r['period'], 'amount': line['amount'], 'currency': r['currency'],
                                    'amount_basis': r['amount_basis'], 'distributor': line.get('distributor') or r['distributor'] or usual.get(r['customer_id'], ''), 'distributor_amount': line.get('distributor_amount')})
-    return aggregate(customers, workloads, records, start, end, currency, source, extras)
+    credits = []
+    if source == 'ledger':
+        allowed_ids = {c['id'] for c in customers}
+        async with db.execute("SELECT customer_id,period,amount,currency,distributor FROM billing_credit_notes WHERE owner_id=? AND period>=? AND period<=?", (owner, first, last)) as cursor:
+            credits = [dict(r) for r in await cursor.fetchall() if r['customer_id'] in allowed_ids]
+    return aggregate(customers, workloads, records, start, end, currency, source, extras, credits)
