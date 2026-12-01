@@ -1,5 +1,8 @@
 """Private app-owned Blob storage. No account keys, SAS URLs or public blobs.
 
+If Blob refuses the app identity, files fall back to a private folder on the
+app's persistent disk (see local_root) so uploads keep working.
+
 Production uses App Service's managed identity. Development can explicitly opt
 into the developer's Azure CLI identity for this container only, never for ARM
 tenant queries. All resource paths are built by the server after workspace checks.
@@ -9,6 +12,7 @@ import json
 import os
 import re
 import time
+from pathlib import Path
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -19,6 +23,8 @@ from core.config import settings
 MAX_BYTES = 10 * 1024 * 1024
 _token = ""
 _expires = 0.0
+_denied_until = 0.0
+DENIED = "Storage access denied. The app identity needs Storage Blob Data Contributor on the billing container."
 
 
 def configured():
@@ -84,7 +90,7 @@ async def request(client, method, path="", **kwargs):
     except httpx.HTTPError:
         raise HTTPException(502, "Azure Blob Storage could not be reached. Retry the request.") from None
     if response.status_code in (401, 403):
-        raise HTTPException(503, "Storage access denied. The app identity needs Storage Blob Data Contributor on the billing container.")
+        raise HTTPException(503, DENIED)
     if response.status_code == 404:
         raise HTTPException(404, "Billing document or storage container not found.")
     if response.is_error:
@@ -92,24 +98,82 @@ async def request(client, method, path="", **kwargs):
     return response
 
 
+# ---- App-disk fallback -------------------------------------------------
+# Same server-built paths as Blob, under a private folder on persistent disk.
+# Used only when Blob answers "access denied" / no identity (HTTP 503 here).
+
+def local_root():
+    folder = settings.BILLING_LOCAL_STORAGE_DIR or os.path.join(os.path.dirname(os.path.abspath(settings.DB_PATH)), "billing-files")
+    return Path(folder).resolve()
+
+
+def local_file(path):
+    root = local_root()
+    target = (root / path).resolve()
+    if root not in target.parents:
+        raise HTTPException(422, "Invalid billing storage path.")
+    return target
+
+
+def _write_local(path, content):
+    target = local_file(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name(target.name + ".part")
+    temp.write_bytes(content)
+    os.replace(temp, target)
+
+
+def _blob_usable():
+    return configured() and time.time() >= _denied_until
+
+
+def _fallback_allowed(exc):
+    global _denied_until
+    if exc.status_code == 503 and settings.BILLING_LOCAL_FALLBACK:
+        # Skip Blob for a few minutes so each upload does not wait on a refusal.
+        _denied_until = time.time() + 300
+        return True
+    return False
+
+
 async def verify():
-    async with httpx.AsyncClient(timeout=30) as client:
-        await request(client, "HEAD", params={"restype": "container"})
+    """Returns "azure_blob" or "app_disk" (fallback). Raises when neither works."""
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            await request(client, "HEAD", params={"restype": "container"})
+        return "azure_blob"
+    except HTTPException as exc:
+        if not _fallback_allowed(exc):
+            raise
+    await asyncio.to_thread(local_root().mkdir, parents=True, exist_ok=True)
+    return "app_disk"
 
 
 async def upload(owner, customer, period, kind, filename, content):
     path = blob_path(owner, customer, period, kind, filename)
-    async with httpx.AsyncClient(timeout=60) as client:
-        await request(client, "PUT", path, headers={"x-ms-blob-type": "BlockBlob", "Content-Type": "application/octet-stream"}, content=content)
+    stored = "azure_blob"
+    try:
+        if not _blob_usable():
+            raise HTTPException(503, DENIED)
+        async with httpx.AsyncClient(timeout=60) as client:
+            await request(client, "PUT", path, headers={"x-ms-blob-type": "BlockBlob", "Content-Type": "application/octet-stream"}, content=content)
+    except HTTPException as exc:
+        if not _fallback_allowed(exc):
+            raise
+        await asyncio.to_thread(_write_local, path, content)
+        stored = "app_disk"
     # Prefix distinguishes Blob originals from existing SharePoint rows without
     # rewriting old documents. No publicly usable URL is persisted or returned.
-    return {"drive_id": "azure-blob", "id": path, "webUrl": ""}
+    return {"drive_id": "azure-blob", "id": path, "webUrl": "", "stored": stored}
 
 
 async def download(owner, customer, path):
     prefix = f"workspace-{int(owner)}/customer-{customer}/"
     if not path.startswith(prefix) or any(part in {".", "..", ""} for part in path.split("/")):
         raise HTTPException(403, "This billing document belongs to another workspace.")
+    local = local_file(path)
+    if await asyncio.to_thread(local.is_file):
+        return await asyncio.to_thread(local.read_bytes)
     async with httpx.AsyncClient(timeout=60) as client:
         response = await request(client, "GET", path)
     if len(response.content) > MAX_BYTES:
@@ -121,6 +185,10 @@ async def delete(owner, customer, path):
     prefix = f"workspace-{int(owner)}/customer-{customer}/"
     if not path.startswith(prefix) or any(part in {".", "..", ""} for part in path.split("/")):
         raise HTTPException(403, "This billing document belongs to another workspace.")
+    local = local_file(path)
+    if await asyncio.to_thread(local.is_file):
+        await asyncio.to_thread(local.unlink)
+        return
     async with httpx.AsyncClient(timeout=60) as client:
         try:
             await request(client, "DELETE", path)

@@ -3,6 +3,7 @@
 Gives a full trail: which service was switched on, under which PO and BOQ,
 when, at what expected monthly cost, and the documents that prove it.
 """
+import asyncio
 import hashlib
 import uuid
 from decimal import Decimal
@@ -16,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from auth.dependencies import get_current_user, require_workspace_admin
 from core.db import get_db
-from services import billing_blob as blob, billing_ledger as ledger
+from services import billing_blob as blob, billing_ledger as ledger, billing_po
 from services.billing_links import remove_service_notes, sync_service_notes
 
 router = APIRouter(prefix='/api/billing', tags=['Azure Billing services'])
@@ -158,6 +159,24 @@ async def upload_service_file(service_id: str, kind: Literal[FILE_KINDS] = Form(
     await ledger.audit(db, owner, user['user_id'], 'service_file', key, 'create', {}, {'service_id': service_id, 'kind': kind, 'filename': filename})
     await db.commit()
     return await one(db, 'SELECT id,service_id,kind,filename,size,uploaded_by,created_at FROM billing_service_files WHERE id=?', (key,))
+
+
+@router.post('/customers/{customer_id}/po-extract')
+async def extract_po(customer_id: str, file: UploadFile = File(...), user=Depends(require_workspace_admin), db=Depends(get_db)):
+    """Read a PO file and suggest form values. Stores nothing; the browser
+    attaches the same file after the user saves the PO."""
+    await ledger.get_entity(db, user['account_id'], 'customer', customer_id)
+    filename = (file.filename or 'document').replace('\\', '/').rsplit('/', 1)[-1][:180]
+    extension = Path(filename).suffix.lower()
+    if extension not in ALLOWED:
+        raise HTTPException(422, 'Upload a PDF, image, Office document, CSV, email or text file.')
+    content = await file.read(MAX_FILE + 1)
+    if not content or len(content) > MAX_FILE:
+        raise HTTPException(413, 'Upload a non-empty file up to 15 MB.')
+    try:
+        return await asyncio.wait_for(billing_po.extract_po(content, extension), timeout=50)
+    except TimeoutError:
+        return {'method': 'manual', 'fields': {}, 'confidence': {}, 'notes': [], 'message': 'Reading the PO took too long. Fill the details by hand; the file will still be attached.'}
 
 
 @router.get('/service-files/{file_id}/download')

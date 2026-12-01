@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
-import { CalendarCheck, ChevronDown, Download, Eye, FileText, Layers, Loader2, MessageSquare, Paperclip, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { CalendarCheck, ChevronDown, Download, Eye, FileText, Layers, Loader2, MessageSquare, Paperclip, Pencil, Plus, ScanText, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import Modal from './Modal';
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
@@ -23,14 +23,74 @@ const day = d => (d ? new Date(`${d.slice(0, 10)}T00:00:00`).toLocaleDateString(
 const when = d => (d ? new Date(d.replace(' ', 'T') + 'Z').toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 const size = n => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
-function ServiceForm({ initial, subscriptions, onSave, onCancel, busy }) {
+const PO_ACCEPT = '.pdf,.png,.jpg,.jpeg,.xlsx,.csv,.txt,.docx,.doc,.xls,.msg,.eml';
+const READ_LABELS = { po_number: 'PO number', po_date: 'PO date', activated_on: 'Activated on', boq_ref: 'BOQ', name: 'Service', monthly_cost: 'Monthly cost', description: 'Description', currency: 'Currency' };
+
+/* Picks a PO file, asks the server to read it, and reports what was found. */
+function PoReader({ file, scan, onPick, onRemove }) {
+  const ref = useRef(null);
+  const [drag, setDrag] = useState(false);
+  const pick = list => { const f = list?.[0]; if (f) onPick(f); if (ref.current) ref.current.value = ''; };
+  if (!file) {
+    return (
+      <div onDragOver={e => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)} onDrop={e => { e.preventDefault(); setDrag(false); pick(e.dataTransfer.files); }}
+        className={`rounded-xl border-2 border-dashed p-4 text-center transition ${drag ? 'border-[#ea580c] bg-[#fff7ed]' : 'border-slate-700'}`}>
+        <input ref={ref} type="file" accept={PO_ACCEPT} className="hidden" onChange={e => pick(e.target.files)} />
+        <ScanText className="mx-auto text-[#ea580c]" size={22} />
+        <p className="mt-1.5 text-sm font-medium text-slate-200">Drop the PO here, or <button type="button" className="font-semibold text-[#c2410c] underline-offset-2 hover:underline" onClick={() => ref.current?.click()}>choose a file</button></p>
+        <p className="mt-0.5 text-xs text-slate-500">PDF, scan or photo. We read it and fill the form; the file is attached as the PO document when you save.</p>
+      </div>
+    );
+  }
+  const found = Object.keys(scan?.fields || {}).filter(k => READ_LABELS[k]);
+  return (
+    <div className="rounded-xl border border-slate-700 bg-slate-950/40 p-3">
+      <div className="flex items-center gap-2">
+        <FileText size={16} className="shrink-0 text-[#ea580c]" />
+        <span className="min-w-0 flex-1 truncate text-sm font-medium text-slate-200" title={file.name}>{file.name}</span>
+        <span className="text-xs text-slate-500">{size(file.size)}</span>
+        {scan !== 'loading' && <button type="button" aria-label="Remove PO file" className="rounded p-1 text-slate-500 hover:text-red-400" onClick={onRemove}><X size={14} /></button>}
+      </div>
+      {scan === 'loading' ? <p className="mt-2 flex items-center gap-2 text-xs text-slate-400"><Loader2 size={13} className="animate-spin" />Reading the PO… scans can take up to 30 seconds.</p> : scan && (
+        <div className="mt-2 space-y-1.5 text-xs">
+          <p className={found.length ? 'flex items-center gap-1.5 text-emerald-600' : 'text-amber-600'}>{found.length > 0 && <Sparkles size={13} />}{found.length ? `Filled ${found.length} field${found.length > 1 ? 's' : ''}: ${found.map(k => READ_LABELS[k]).join(', ')}. Check them before saving.` : scan.message}</p>
+          {(scan.fields?.vendor || scan.fields?.total_amount) && <p className="text-slate-400">{scan.fields.vendor && <>Vendor <span className="font-medium text-slate-200">{scan.fields.vendor}</span></>}{scan.fields.vendor && scan.fields.total_amount && ' · '}{scan.fields.total_amount && <>PO total <span className="font-medium text-slate-200">{money(scan.fields.total_amount, scan.fields.currency || 'INR')}</span></>}{scan.fields.net_amount && <> · before tax {money(scan.fields.net_amount, scan.fields.currency || 'INR')}</>}</p>}
+          {(scan.notes || []).map(n => <p key={n} className="text-amber-600">{n}</p>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ServiceForm({ initial, customerId, subscriptions, onSave, onCancel, busy, startFile }) {
   const [form, setForm] = useState(initial);
+  const [file, setFile] = useState(null);
+  const [scan, setScan] = useState(null);
+  const [filled, setFilled] = useState({});
   const set = patch => setForm(f => ({ ...f, ...patch }));
-  const input = (key, label, props = {}) => <label className="block text-xs text-slate-400">{label}<input className={field} value={form[key] ?? ''} onChange={e => set({ [key]: e.target.value })} {...props} /></label>;
+  const read = async f => {
+    setFile(f); setScan('loading');
+    try {
+      const result = await api.extractBillingPo(customerId, f);
+      const x = result.fields || {};
+      const patch = {};
+      for (const k of ['po_number', 'po_date', 'activated_on', 'boq_ref', 'name', 'monthly_cost', 'currency']) if (x[k]) patch[k] = x[k];
+      const extra = [x.description, x.vendor && `Vendor: ${x.vendor}`, x.total_amount && `PO total: ${money(x.total_amount, x.currency || 'INR')}`].filter(Boolean).join('\n');
+      if (extra) patch.description = form.description ? `${form.description}\n${extra}` : extra;
+      setForm(cur => ({ ...cur, ...patch }));
+      setFilled(Object.fromEntries(Object.keys(patch).map(k => [k, true])));
+      setScan(result);
+    } catch (e) { setScan({ fields: {}, notes: [], message: `${errorMessage(e)} Fill the details by hand; the file will still be attached.` }); }
+  };
+  useEffect(() => { if (startFile) read(startFile); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const ring = key => (filled[key] ? ' border-emerald-500/60 bg-emerald-500/5' : '');
+  const input = (key, label, props = {}) => <label className="block text-xs text-slate-400">{label}{filled[key] && <span className="ml-1.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-600">from PO</span>}<input className={field + ring(key)} value={form[key] ?? ''} onChange={e => { set({ [key]: e.target.value }); setFilled(f => ({ ...f, [key]: false })); }} {...props} /></label>;
+  const reading = scan === 'loading';
   return (
     <Modal title={initial.id ? 'Edit PO / service' : 'New PO / service'} subtitle={subscriptions.find(w => w.id === form.workload_id)?.name} icon={FileText} onClose={onCancel} busy={busy}
-      footer={<div className="flex justify-end gap-2"><button type="button" className={ghost} onClick={onCancel}>Cancel</button><button form="service-form" className={primary} disabled={busy || !form.name.trim() || !form.workload_id}>{busy && <Loader2 size={15} className="animate-spin" />}Save PO</button></div>}>
-    <form id="service-form" className="space-y-4" onSubmit={e => { e.preventDefault(); onSave({ ...form, monthly_cost: form.monthly_cost === '' ? null : form.monthly_cost }); }}>
+      footer={<div className="flex items-center justify-end gap-2">{file && !reading && <span className="mr-auto hidden items-center gap-1 text-xs text-slate-500 sm:inline-flex"><Paperclip size={12} />PO file will be attached</span>}<button type="button" className={ghost} onClick={onCancel}>Cancel</button><button form="service-form" className={primary} disabled={busy || reading || !form.name.trim() || !form.workload_id}>{busy && <Loader2 size={15} className="animate-spin" />}Save PO</button></div>}>
+    <form id="service-form" className="space-y-4" onSubmit={e => { e.preventDefault(); onSave({ ...form, monthly_cost: form.monthly_cost === '' ? null : form.monthly_cost }, file); }}>
+      <PoReader file={file} scan={scan} onPick={read} onRemove={() => { setFile(null); setScan(null); setFilled({}); }} />
       <div className="grid gap-4 sm:grid-cols-2">
         {!initial.id && <label className="block text-xs text-slate-400 sm:col-span-2">Subscription<select className={field} value={form.workload_id || ''} onChange={e => set({ workload_id: e.target.value })} required>{subscriptions.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></label>}
         {input('po_number', 'PO number', { placeholder: 'e.g. PO-2026-0142' })}
@@ -40,9 +100,9 @@ function ServiceForm({ initial, subscriptions, onSave, onCancel, busy }) {
         <label className="block text-xs text-slate-400">Status<select className={field} value={form.status} onChange={e => set({ status: e.target.value })}>{Object.entries(STATUS).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}</select></label>
         {input('activated_on', 'Activated on', { type: 'date' })}
         {form.status === 'stopped' && input('stopped_on', 'Stopped on', { type: 'date' })}
-        {input('monthly_cost', 'Expected monthly cost (INR)', { type: 'number', min: 0, step: '0.01', placeholder: '0.00' })}
+        {input('monthly_cost', `Expected monthly cost (${form.currency || 'INR'})`, { type: 'number', min: 0, step: '0.01', placeholder: '0.00' })}
       </div>
-      <label className="block text-xs text-slate-400">Description<textarea rows={2} className={`${field} h-auto py-2`} value={form.description} onChange={e => set({ description: e.target.value })} placeholder="What was activated and why" /></label>
+      <label className="block text-xs text-slate-400">Description{filled.description && <span className="ml-1.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-600">from PO</span>}<textarea rows={3} className={`${field} h-auto py-2${ring('description')}`} value={form.description} onChange={e => { set({ description: e.target.value }); setFilled(f => ({ ...f, description: false })); }} placeholder="What was activated and why" /></label>
     </form>
     </Modal>
   );
@@ -117,14 +177,20 @@ export default function BillingServices({ customerId, canEdit }) {
   }, [customerId]);
   const subscriptions = useMemo(() => (ledger?.workloads || []).filter(w => !w.archived), [ledger]);
   const subName = id => subscriptions.find(w => w.id === id)?.name || 'Unknown subscription';
-  const save = async body => {
+  const [startFile, setStartFile] = useState(null);
+  const poRef = useRef(null);
+  const save = async (body, file) => {
     setBusy(true);
+    let saved = null;
     try {
-      if (editing === 'new') await api.createBillingService(customerId, body); else await api.updateBillingService(editing.id, body);
+      saved = editing === 'new' ? await api.createBillingService(customerId, body) : await api.updateBillingService(editing.id, body);
+      if (file) {
+        try { await api.uploadBillingServiceFile(saved.id, 'po', file); } catch (e) { toast.error(`PO saved, but the file was not attached: ${errorMessage(e)}`); }
+      }
       toast.success(editing === 'new' ? 'PO added' : 'PO updated');
-      setEditing(null);
-      await load();
-    } catch (e) { toast.error(errorMessage(e)); } finally { setBusy(false); }
+      setEditing(null); setStartFile(null);
+      if (saved?.id) { setOpen(saved.id); if (sub && saved.workload_id !== sub) setSub(''); }
+    } catch (e) { toast.error(errorMessage(e)); } finally { setBusy(false); if (saved) await load().catch(() => {}); }
   };
   if (!items || !ledger) return <p className="flex items-center gap-2 text-sm text-slate-400"><Loader2 size={15} className="animate-spin" />Loading subscriptions…</p>;
   if (!subscriptions.length) return <div className="rounded-xl border border-dashed border-slate-700 p-10 text-center"><Layers className="mx-auto text-slate-500" size={26} /><p className="mt-3 font-medium text-slate-200">No subscriptions yet</p><p className="mt-1 text-sm text-slate-400">Add a subscription on the Entries page, then record its POs, BOQs and documents here.</p></div>;
@@ -159,9 +225,11 @@ export default function BillingServices({ customerId, canEdit }) {
           <div className="flex flex-wrap items-center gap-3 border-b border-slate-800 px-4 py-3">
             <h3 className="text-sm font-semibold text-slate-100">{sub ? subName(sub) : 'All POs & services'}</h3>
             <label className="relative ml-auto w-full max-w-xs"><Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" /><input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search PO, BOQ, service, note, file…" aria-label="Search POs" className="h-8 w-full rounded-md border border-slate-700 bg-slate-950 pl-8 pr-2 text-xs text-slate-100 outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]" /></label>
-            {canEdit && <button type="button" className={primary} onClick={() => setEditing('new')}><Plus size={15} />New PO</button>}
+            {canEdit && <><input ref={poRef} type="file" accept={PO_ACCEPT} className="hidden" onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) { setStartFile(f); setEditing('new'); } }} />
+              <button type="button" className={ghost} onClick={() => { setStartFile(null); setEditing('new'); }}><Plus size={15} />New PO</button>
+              <button type="button" className={primary} onClick={() => poRef.current?.click()} title="Upload a PO file and fill the details automatically"><Upload size={15} />Upload PO</button></>}
           </div>
-          {!scoped.length ? <p className="px-4 py-12 text-center text-sm text-slate-400"><CalendarCheck className="mx-auto mb-2 text-[#ea580c]" size={22} />No PO recorded {sub ? 'for this subscription ' : ''}yet.{canEdit ? ' Click "New PO" to add one with its BOQ and documents.' : ''}</p>
+          {!scoped.length ? <p className="px-4 py-12 text-center text-sm text-slate-400"><CalendarCheck className="mx-auto mb-2 text-[#ea580c]" size={22} />No PO recorded {sub ? 'for this subscription ' : ''}yet.{canEdit ? ' Click "Upload PO" to read a PO file and fill the details, or "New PO" to type them.' : ''}</p>
             : !shown.length ? <p className="px-4 py-10 text-center text-sm text-slate-400">No PO matches your search.</p> : (
             <ul className="divide-y divide-slate-800">
               {shown.map(x => {
@@ -185,7 +253,7 @@ export default function BillingServices({ customerId, canEdit }) {
           )}
         </div>
       </div>
-      {editing && <ServiceForm key={editing === 'new' ? 'new' : editing.id} busy={busy} subscriptions={subscriptions} initial={editing === 'new' ? { ...EMPTY, workload_id: sub || subscriptions[0]?.id } : { ...EMPTY, ...Object.fromEntries(Object.entries(editing).map(([k, v]) => [k, v ?? ''])) }} onSave={save} onCancel={() => setEditing(null)} />}
+      {editing && <ServiceForm key={editing === 'new' ? `new-${startFile?.name || ''}` : editing.id} busy={busy} customerId={customerId} startFile={editing === 'new' ? startFile : null} subscriptions={subscriptions} initial={editing === 'new' ? { ...EMPTY, workload_id: sub || subscriptions[0]?.id } : { ...EMPTY, ...Object.fromEntries(Object.entries(editing).map(([k, v]) => [k, v ?? ''])) }} onSave={save} onCancel={() => { setEditing(null); setStartFile(null); }} />}
     </div>
   );
 }

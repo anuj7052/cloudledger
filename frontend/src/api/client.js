@@ -1267,6 +1267,7 @@ export const createBillingService = (customer, body) => api.post(`/billing/custo
 export const updateBillingService = (id, body) => api.put(`/billing/services/${encodeURIComponent(id)}`, body).then(r => r.data);
 export const deleteBillingService = id => api.delete(`/billing/services/${encodeURIComponent(id)}`).then(r => r.data);
 export const uploadBillingServiceFile = (id, kind, file) => { const form = new FormData(); form.append('kind', kind); form.append('file', file); return api.post(`/billing/services/${encodeURIComponent(id)}/files`, form).then(r => r.data); };
+export const extractBillingPo = (customer, file) => { const form = new FormData(); form.append('file', file); return api.post(`/billing/customers/${encodeURIComponent(customer)}/po-extract`, form).then(r => r.data); };
 export const downloadBillingServiceFile = id => api.get(`/billing/service-files/${encodeURIComponent(id)}/download`, { responseType: 'blob' }).then(r => r.data);
 export const deleteBillingServiceFile = id => api.delete(`/billing/service-files/${encodeURIComponent(id)}`).then(r => r.data);
 export const addBillingServiceNote = (id, body) => api.post(`/billing/services/${encodeURIComponent(id)}/notes`, { body }).then(r => r.data);

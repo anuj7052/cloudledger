@@ -115,8 +115,8 @@ async def connection(user=Depends(get_current_user), db=Depends(get_db)):
 
 @router.post("/storage/check")
 async def check_storage(user=Depends(require_workspace_admin)):
-    await blob.verify()
-    return {"provider": "azure_blob", "status": "ready", "container": settings.BILLING_BLOB_CONTAINER}
+    provider = await blob.verify()
+    return {"provider": provider, "status": "ready", "container": settings.BILLING_BLOB_CONTAINER}
 
 
 @router.put("/connection")

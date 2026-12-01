@@ -95,6 +95,11 @@ class Settings(BaseSettings):
     # Explicit development-only access to application-owned document storage.
     # Never used as a credential for customer Azure resource APIs.
     BILLING_BLOB_LOCAL_CLI: bool = False
+    # When Blob access is denied (the app identity has no data role yet), keep
+    # billing files on the app's persistent disk instead of failing the upload.
+    # Empty = a "billing-files" folder next to DB_PATH (/home/data on App Service).
+    BILLING_LOCAL_FALLBACK: bool = True
+    BILLING_LOCAL_STORAGE_DIR: str = ""
 
     @property
     def cors_origins_list(self) -> List[str]:
