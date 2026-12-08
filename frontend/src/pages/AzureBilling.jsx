@@ -128,7 +128,7 @@ function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
     {error && <BillingNotice error>{error}</BillingNotice>}{message && <BillingNotice>{message}</BillingNotice>}
     <ProfileTabs value={view} onChange={setView} items={[['monthly', 'Monthly billing', CalendarRange], ['services', 'Services & POs', Layers], ['bills', 'Bills & uploads', FileText, pending], ['details', 'Customer details', Building2]]} />
     {view === 'monthly' && <BillingLedger customerId={customer.id} canEdit={canEdit} initialReview={params.get('review') === '1'} initialMonth={params.get('month') || ''} />}
-    {view === 'services' && <BillingServices customerId={customer.id} canEdit={canEdit} />}
+    {view === 'services' && <BillingServices customerId={customer.id} customerName={customer.name} canEdit={canEdit} />}
     {view === 'details' && <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
       <section className={panel}>
         <div className="mb-5 flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-lg bg-[#ffedd5] text-[#9a3412]"><Building2 size={18} /></span><div><h2 className="text-base font-semibold text-slate-100">Customer details</h2><p className="text-xs text-slate-500">Identity, contact and account information used across billing and reminders.</p></div></div>

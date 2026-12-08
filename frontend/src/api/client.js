@@ -905,6 +905,14 @@ async function billingFileHeaders() {
   }
 }
 
+// Graph token for the SharePoint PO library; asks for consent once if needed.
+async function sharePointHeaders() {
+  try { return await billingFileHeaders(); } catch { await connectBillingMicrosoft(); return billingFileHeaders(); }
+}
+export const getPoSource = () => api.get('/billing/po-source').then(r => r.data);
+export const browsePoSource = async params => api.get('/billing/po-source/items', { params, headers: await sharePointHeaders() }).then(r => r.data);
+export const downloadPoSource = async (driveId, itemId) => api.get(`/billing/po-source/items/${encodeURIComponent(driveId)}/${encodeURIComponent(itemId)}/content`, { responseType: 'blob', headers: await sharePointHeaders(), timeout: 120000 }).then(r => r.data);
+
 export const getBillingConnection = () => api.get('/billing/connection').then(r => r.data);
 export const fetchBillingDashboard = params => api.get('/billing/dashboard', { params }).then(r => r.data);
 export const saveBillingConnection = async body => api.put('/billing/connection', body, { headers: await billingFileHeaders() }).then(r => r.data);

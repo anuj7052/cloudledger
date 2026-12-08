@@ -100,6 +100,9 @@ class Settings(BaseSettings):
     # Empty = a "billing-files" folder next to DB_PATH (/home/data on App Service).
     BILLING_LOCAL_FALLBACK: bool = True
     BILLING_LOCAL_STORAGE_DIR: str = ""
+    # SharePoint site that holds the company's POs (read with each user's own
+    # Microsoft sign-in). Set in .env / App Service settings, not in code.
+    BILLING_PO_SHAREPOINT_SITE: str = ""
 
     @property
     def cors_origins_list(self) -> List[str]:

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
-import { CalendarCheck, ChevronDown, Download, Eye, FileText, Layers, Loader2, MessageSquare, Paperclip, Pencil, Plus, ScanText, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { CalendarCheck, ChevronDown, ChevronRight, CloudDownload, Download, ExternalLink, Eye, FileText, Folder, Layers, Loader2, MessageSquare, Paperclip, Pencil, Plus, ScanText, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import Modal from './Modal';
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
@@ -59,6 +59,60 @@ function PoReader({ file, scan, onPick, onRemove }) {
         </div>
       )}
     </div>
+  );
+}
+
+/* Company PO library in SharePoint: search (starting with the customer's name)
+   or browse folders, pick a file, and it goes through the same read-and-fill
+   flow as "Upload PO". The file is copied into app storage when the PO is saved. */
+function SharePointPicker({ customerName, onPick, onClose }) {
+  const firstWord = (customerName || '').replace(/\b(pvt|private|ltd|limited|llp|inc|technologies|solutions|services)\b\.?/gi, '').trim().split(/\s+/).slice(0, 2).join(' ');
+  const [query, setQuery] = useState(firstWord ? `${firstWord} PO` : 'PO');
+  const [trail, setTrail] = useState([]); // [{id, name}] when browsing folders
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [taking, setTaking] = useState('');
+  const load = async (q, folder) => {
+    setLoading(true); setError('');
+    try { setData(await api.browsePoSource(q ? { q } : { folder_id: folder?.id || '', drive_id: data?.drive_id || '' })); } catch (e) { setError(errorMessage(e)); } finally { setLoading(false); }
+  };
+  useEffect(() => { load(query); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const openFolder = item => { const next = [...trail, { id: item.id, name: item.name }]; setTrail(next); setQuery(''); load('', item); };
+  const goTo = index => { const next = index < 0 ? [] : trail.slice(0, index + 1); setTrail(next); setQuery(''); load('', next[next.length - 1]); };
+  const take = async item => {
+    setTaking(item.id);
+    try {
+      const blob = await api.downloadPoSource(item.drive_id, item.id);
+      onPick(new File([blob], item.name, { type: blob.type || 'application/octet-stream' }));
+    } catch (e) { toast.error(errorMessage(e)); setTaking(''); }
+  };
+  const when = d => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+  return (
+    <Modal title="Pick a PO from SharePoint" subtitle={data?.site || 'Company PO library'} icon={CloudDownload} onClose={onClose} busy={!!taking}>
+      <form className="flex gap-2" onSubmit={e => { e.preventDefault(); setTrail([]); load(query.trim()); }}>
+        <label className="relative flex-1"><Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" /><input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder="Search PO number, customer, file name…" aria-label="Search SharePoint" className="h-9 w-full rounded-lg border border-slate-700 bg-slate-950 pl-8 pr-2 text-sm text-slate-100 outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]" /></label>
+        <button className={primary} disabled={loading}>Search</button>
+        <button type="button" className={ghost} disabled={loading} onClick={() => goTo(-1)}><Folder size={14} />Browse</button>
+      </form>
+      {!query && <nav aria-label="Folder" className="mt-3 flex flex-wrap items-center gap-1 text-xs text-slate-400"><button type="button" className="hover:text-[#c2410c]" onClick={() => goTo(-1)}>{data?.drives?.find(d => d.id === data?.drive_id)?.name || 'Documents'}</button>{trail.map((f, i) => <span key={f.id} className="flex items-center gap-1"><ChevronRight size={12} /><button type="button" className="hover:text-[#c2410c]" onClick={() => goTo(i)}>{f.name}</button></span>)}</nav>}
+      <div className="mt-3 max-h-[55vh] min-h-[12rem] overflow-y-auto rounded-lg border border-slate-800">
+        {loading ? <p className="flex items-center justify-center gap-2 py-12 text-sm text-slate-400"><Loader2 size={15} className="animate-spin" />Reading SharePoint…</p>
+          : error ? <p className="px-4 py-10 text-center text-sm text-rose-400">{error}</p>
+          : !data?.items?.length ? <p className="px-4 py-10 text-center text-sm text-slate-400">Nothing found. Try the PO number, a shorter name, or Browse.</p>
+          : <ul className="divide-y divide-slate-800">{data.items.map(item => (
+            <li key={item.id} className={`flex items-center gap-3 px-3 py-2.5 ${item.supported ? '' : 'opacity-50'}`}>
+              {item.folder ? <Folder size={18} className="shrink-0 text-amber-500" /> : <FileText size={18} className="shrink-0 text-[#ea580c]" />}
+              <button type="button" disabled={!item.supported || !!taking} onClick={() => (item.folder ? openFolder(item) : take(item))} className="min-w-0 flex-1 text-left disabled:cursor-not-allowed">
+                <span className="block truncate text-sm font-medium text-slate-100" title={item.name}>{item.name}</span>
+                <span className="block truncate text-[11px] text-slate-500">{item.folder ? `${item.children ?? ''} item${item.children === 1 ? '' : 's'}` : [item.path, when(item.modified), item.size != null && size(item.size)].filter(Boolean).join(' · ')}</span>
+              </button>
+              {item.web_url && <a href={item.web_url} target="_blank" rel="noreferrer" title="Open in SharePoint" aria-label={`Open ${item.name} in SharePoint`} className="rounded p-1 text-slate-500 hover:text-[#c2410c]"><ExternalLink size={14} /></a>}
+              {!item.folder && item.supported && <button type="button" disabled={!!taking} onClick={() => take(item)} className={`${ghost} h-8 py-0 text-xs`}>{taking === item.id ? <Loader2 size={13} className="animate-spin" /> : <ScanText size={13} />}Use</button>}
+            </li>))}</ul>}
+      </div>
+      <p className="mt-2 text-[11px] text-slate-500">Opened with your own Microsoft sign-in. The PO is read automatically and copied into this customer's files when you save.</p>
+    </Modal>
   );
 }
 
@@ -159,7 +213,7 @@ function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted }
   );
 }
 
-export default function BillingServices({ customerId, canEdit }) {
+export default function BillingServices({ customerId, customerName = '', canEdit }) {
   const [ledger, setLedger] = useState(null);
   const [items, setItems] = useState(null);
   const [sub, setSub] = useState('');
@@ -178,6 +232,9 @@ export default function BillingServices({ customerId, canEdit }) {
   const subscriptions = useMemo(() => (ledger?.workloads || []).filter(w => !w.archived), [ledger]);
   const subName = id => subscriptions.find(w => w.id === id)?.name || 'Unknown subscription';
   const [startFile, setStartFile] = useState(null);
+  const [picking, setPicking] = useState(false);
+  const [poSource, setPoSource] = useState(false);
+  useEffect(() => { api.getPoSource().then(d => setPoSource(!!d.configured)).catch(() => {}); }, []);
   const poRef = useRef(null);
   const save = async (body, file) => {
     setBusy(true);
@@ -227,6 +284,7 @@ export default function BillingServices({ customerId, canEdit }) {
             <label className="relative ml-auto w-full max-w-xs"><Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" /><input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search PO, BOQ, service, note, file…" aria-label="Search POs" className="h-8 w-full rounded-md border border-slate-700 bg-slate-950 pl-8 pr-2 text-xs text-slate-100 outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]" /></label>
             {canEdit && <><input ref={poRef} type="file" accept={PO_ACCEPT} className="hidden" onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) { setStartFile(f); setEditing('new'); } }} />
               <button type="button" className={ghost} onClick={() => { setStartFile(null); setEditing('new'); }}><Plus size={15} />New PO</button>
+              {poSource && <button type="button" className={ghost} onClick={() => setPicking(true)} title="Pick a PO from the company SharePoint library and fill the details automatically"><CloudDownload size={15} />From SharePoint</button>}
               <button type="button" className={primary} onClick={() => poRef.current?.click()} title="Upload a PO file and fill the details automatically"><Upload size={15} />Upload PO</button></>}
           </div>
           {!scoped.length ? <p className="px-4 py-12 text-center text-sm text-slate-400"><CalendarCheck className="mx-auto mb-2 text-[#ea580c]" size={22} />No PO recorded {sub ? 'for this subscription ' : ''}yet.{canEdit ? ' Click "Upload PO" to read a PO file and fill the details, or "New PO" to type them.' : ''}</p>
@@ -253,6 +311,7 @@ export default function BillingServices({ customerId, canEdit }) {
           )}
         </div>
       </div>
+      {picking && <SharePointPicker customerName={customerName} onClose={() => setPicking(false)} onPick={f => { setPicking(false); setStartFile(f); setEditing('new'); }} />}
       {editing && <ServiceForm key={editing === 'new' ? `new-${startFile?.name || ''}` : editing.id} busy={busy} customerId={customerId} startFile={editing === 'new' ? startFile : null} subscriptions={subscriptions} initial={editing === 'new' ? { ...EMPTY, workload_id: sub || subscriptions[0]?.id } : { ...EMPTY, ...Object.fromEntries(Object.entries(editing).map(([k, v]) => [k, v ?? ''])) }} onSave={save} onCancel={() => { setEditing(null); setStartFile(null); }} />}
     </div>
   );

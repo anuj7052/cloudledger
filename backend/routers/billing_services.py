@@ -11,13 +11,13 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from auth.dependencies import get_current_user, require_workspace_admin
 from core.db import get_db
-from services import billing_blob as blob, billing_ledger as ledger, billing_po
+from services import billing_blob as blob, billing_ledger as ledger, billing_po, billing_po_source
 from services.billing_links import remove_service_notes, sync_service_notes
 
 router = APIRouter(prefix='/api/billing', tags=['Azure Billing services'])
@@ -177,6 +177,26 @@ async def extract_po(customer_id: str, file: UploadFile = File(...), user=Depend
         return await asyncio.wait_for(billing_po.extract_po(content, extension), timeout=50)
     except TimeoutError:
         return {'method': 'manual', 'fields': {}, 'confidence': {}, 'notes': [], 'message': 'Reading the PO took too long. Fill the details by hand; the file will still be attached.'}
+
+
+@router.get('/po-source')
+async def po_source_status(user=Depends(get_current_user)):
+    return {'configured': billing_po_source.configured()}
+
+
+@router.get('/po-source/items')
+async def po_source_items(q: str = '', drive_id: str = '', folder_id: str = '', user=Depends(require_workspace_admin), graph_token: str = Header(default='', alias='X-Billing-Graph-Token')):
+    if not graph_token:
+        raise HTTPException(403, 'Connect Microsoft file access to open the SharePoint PO library.')
+    return await billing_po_source.browse(graph_token, q[:200], drive_id[:200], folder_id[:200])
+
+
+@router.get('/po-source/items/{drive_id}/{item_id}/content')
+async def po_source_content(drive_id: str, item_id: str, user=Depends(require_workspace_admin), graph_token: str = Header(default='', alias='X-Billing-Graph-Token')):
+    if not graph_token:
+        raise HTTPException(403, 'Connect Microsoft file access to open the SharePoint PO library.')
+    name, content = await billing_po_source.download(graph_token, drive_id, item_id)
+    return Response(content, media_type='application/octet-stream', headers={'Content-Disposition': f"attachment; filename*=UTF-8''{quote(name, safe='')}", 'Cache-Control': 'no-store'})
 
 
 @router.get('/service-files/{file_id}/download')
