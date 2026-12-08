@@ -1,6 +1,6 @@
 import axios from 'axios';
 import toast from 'react-hot-toast';
-import { msalInstance, managementRequest, loginRequest, graphRequest, billingFilesRequest } from '../auth/msalConfig';
+import { msalInstance, managementRequest, loginRequest, graphRequest, billingFilesRequest, poLibraryRequest } from '../auth/msalConfig';
 import { errorDetail, errorMessage } from '../utils/apiError';
 import * as inflight from './inflight';
 
@@ -906,8 +906,20 @@ async function billingFileHeaders() {
 }
 
 // Graph token for the SharePoint PO library; asks for consent once if needed.
+export const PO_LIBRARY_ADMIN_MESSAGE = 'Your Microsoft admin must approve "Read items in all site collections" (Sites.Read.All) for the app "Azure Cost Analysis - anuj" before the SharePoint PO library can be opened.';
 async function sharePointHeaders() {
-  try { return await billingFileHeaders(); } catch { await connectBillingMicrosoft(); return billingFileHeaders(); }
+  const account = msalInstance.getActiveAccount() || msalInstance.getAllAccounts()[0];
+  if (!account) throw new Error('Sign in with Microsoft first.');
+  try {
+    return { 'X-Billing-Graph-Token': (await msalInstance.acquireTokenSilent({ ...poLibraryRequest, account })).accessToken };
+  } catch { /* consent not given yet: ask once below */ }
+  try {
+    return { 'X-Billing-Graph-Token': (await msalInstance.acquireTokenPopup({ ...poLibraryRequest, account })).accessToken };
+  } catch (e) {
+    const text = `${e?.errorCode || ''} ${e?.message || ''}`;
+    if (/consent|AADSTS65001|AADSTS90094|admin/i.test(text) || e?.errorCode === 'user_cancelled') throw new Error(PO_LIBRARY_ADMIN_MESSAGE);
+    throw new Error('Microsoft sign-in for SharePoint did not finish. Allow pop-ups for this site and try again.');
+  }
 }
 export const getPoSource = () => api.get('/billing/po-source').then(r => r.data);
 export const browsePoSource = async params => api.get('/billing/po-source/items', { params, headers: await sharePointHeaders() }).then(r => r.data);

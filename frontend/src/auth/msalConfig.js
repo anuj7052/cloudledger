@@ -56,6 +56,12 @@ export const graphRequest = {
 
 // Requested only from Azure Billing's explicit Connect Microsoft action.
 // Graph and ARM tokens have different audiences and are never interchanged.
+// Read-only access for the SharePoint PO library picker. Kept separate from
+// billingFilesRequest so the admin approves only "read SharePoint sites".
+export const poLibraryRequest = {
+  scopes: ['https://graph.microsoft.com/Sites.Read.All'],
+};
+
 export const billingFilesRequest = {
   scopes: ['https://graph.microsoft.com/User.Read', 'https://graph.microsoft.com/Files.ReadWrite.All', 'https://graph.microsoft.com/Sites.Read.All'],
 };

@@ -180,20 +180,6 @@ function CustomerPicker({ value, onChange }) {
 
 const fyChoices = () => Array.from({ length: 6 }, (_, i) => fyStart() - i);
 
-/* Always-visible financial-year switch next to the calendar picker. */
-function FinancialYearPicker({ filters, change }) {
-  const current = filters.mode === 'fy' ? String(Number(filters.from.slice(0, 4))) : '';
-  return <label className="relative inline-flex items-center">
-    <span className="sr-only">Financial year</span>
-    <select value={current} onChange={e => e.target.value && change({ mode: 'fy', rolling: 0, ...fyRange(Number(e.target.value)) })}
-      className="h-10 appearance-none rounded-lg border border-slate-700 bg-slate-900 pl-3 pr-8 text-sm font-semibold text-slate-200 shadow-sm hover:border-[#ea580c] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]">
-      {!current && <option value="">Financial year…</option>}
-      {fyChoices().map(y => <option key={y} value={y}>{fyLabel(y)}{y === fyStart() ? ' (current)' : ''}</option>)}
-    </select>
-    <ChevronDown size={14} className="pointer-events-none absolute right-3 text-slate-400" />
-  </label>;
-}
-
 function PeriodPicker({ filters, year, month, change, tab }) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState(filters.mode);
@@ -246,7 +232,7 @@ export default function BillingDashboard() {
   const year = Number(filters.from.slice(0, 4)) || new Date().getFullYear();
   const month = Number(filters.from.slice(5, 7)) || 1;
   const tab = (on, extra = '') => `rounded-md px-3 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c] ${on ? 'bg-[#ea580c] text-[#ffffff] shadow-sm' : 'text-slate-500 hover:bg-[#ffedd5] hover:text-[#9a3412]'} ${extra}`;
-  return <BillingPage title="Billing overview" actions={<div className="flex flex-wrap items-center gap-2"><CustomerPicker value={filters.customer} onChange={customer => change({ customer })} /><FinancialYearPicker filters={filters} change={change} /><PeriodPicker filters={filters} year={year} month={month} change={change} tab={tab} /></div>}>
+  return <BillingPage title="Billing overview" actions={<div className="flex flex-wrap items-center gap-2"><CustomerPicker value={filters.customer} onChange={customer => change({ customer })} /><PeriodPicker filters={filters} year={year} month={month} change={change} tab={tab} /></div>}>
     <DashboardReport key={JSON.stringify(filters)} filters={filters} onMetadata={noop} onCustomer={customer => change({ customer })} />
   </BillingPage>;
 }
