@@ -958,6 +958,12 @@ export const searchCrmAccounts = q => api.get('/billing/crm/search', { params: {
 export const linkCustomerCrm = (customerId, accountId) => api.post(`/billing/customers/${encodeURIComponent(customerId)}/crm/link`, { account_id: accountId }, { timeout: 90000 }).then(r => r.data);
 export const unlinkCustomerCrm = customerId => api.delete(`/billing/customers/${encodeURIComponent(customerId)}/crm/link`).then(r => r.data);
 export const applyCustomerCrm = (customerId, fields) => api.post(`/billing/customers/${encodeURIComponent(customerId)}/crm/apply`, { fields }).then(r => r.data);
+const crmTicketPath = (customerId, ticketId = '') => `/billing/customers/${encodeURIComponent(customerId)}/crm/tickets${ticketId !== '' ? `/${encodeURIComponent(ticketId)}` : ''}`;
+export const getCrmTicket = (customerId, ticketId) => api.get(crmTicketPath(customerId, ticketId), { timeout: 60000 }).then(r => r.data);
+export const replyCrmTicket = (customerId, ticketId, body) => api.post(`${crmTicketPath(customerId, ticketId)}/reply`, { body }, { timeout: 60000 }).then(r => r.data);
+export const noteCrmTicket = (customerId, ticketId, body, isPrivate = true) => api.post(`${crmTicketPath(customerId, ticketId)}/note`, { body, private: isPrivate }, { timeout: 60000 }).then(r => r.data);
+export const updateCrmTicket = (customerId, ticketId, changes) => api.patch(crmTicketPath(customerId, ticketId), changes).then(r => r.data);
+export const createCrmTicket = (customerId, ticket) => api.post(crmTicketPath(customerId), ticket, { timeout: 60000 }).then(r => r.data);
 export const linkAllCrm = () => api.post('/billing/crm/link-all', {}, { timeout: 240000 }).then(r => r.data);
 export const getPoSource = () => api.get('/billing/po-source').then(r => r.data);
 export const browsePoSource = async params => api.get('/billing/po-source/items', { params, headers: await sharePointHeaders() }).then(r => r.data);

@@ -157,6 +157,11 @@ async def upload(owner, customer, period, kind, filename, content):
             raise HTTPException(503, DENIED)
         async with httpx.AsyncClient(timeout=60) as client:
             await request(client, "PUT", path, headers={"x-ms-blob-type": "BlockBlob", "Content-Type": "application/octet-stream"}, content=content)
+        # A file rewritten in place (e.g. the CRM snapshot) may still have an
+        # older app-disk copy from a fallback write; download reads disk first.
+        stale = local_file(path)
+        if await asyncio.to_thread(stale.is_file):
+            await asyncio.to_thread(stale.unlink)
     except HTTPException as exc:
         if not _fallback_allowed(exc):
             raise

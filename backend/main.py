@@ -157,11 +157,13 @@ async def lifespan(app: FastAPI):
     # which does not exist has been described rather than implemented.
     backup_task = asyncio.create_task(backup.run_forever(settings.DB_PATH))
     mail_task = asyncio.create_task(billing_mail_import.run_forever(settings.DB_PATH))
+    crm_task = asyncio.create_task(billing_crm.run_forever(settings.DB_PATH))
     try:
         yield
     finally:
         backup_task.cancel()
         mail_task.cancel()
+        crm_task.cancel()
 
 
 app = FastAPI(

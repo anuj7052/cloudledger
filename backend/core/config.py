@@ -121,6 +121,8 @@ class Settings(BaseSettings):
     FRESHSALES_SECRET_NAME: str = "freshsales-api-key"
     FRESHDESK_SECRET_NAME: str = "freshdesk-api-key"
     KEYVAULT_TENANT_ID: str = ""
+    # Linked customers' CRM snapshots are refreshed incrementally this often.
+    CRM_SYNC_MINUTES: int = 30
 
     @property
     def cors_origins_list(self) -> List[str]:

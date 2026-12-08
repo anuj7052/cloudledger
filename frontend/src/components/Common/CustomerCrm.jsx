@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
-import { Briefcase, Building2, CheckCircle2, ExternalLink, Globe, Handshake, LifeBuoy, Link2, Link2Off, Loader2, Mail, MapPin, Phone, RefreshCw, Search, UserRound, Users } from 'lucide-react';
+import { Briefcase, Building2, CheckCircle2, ExternalLink, Globe, Handshake, Link2, Link2Off, Loader2, Mail, MapPin, Phone, RefreshCw, Search, UserRound, Users } from 'lucide-react';
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
+import CrmTickets from './CrmTickets';
 
 /*
  * Customer profile → CRM. The Freshsales account linked to this billing
@@ -17,6 +18,7 @@ const card = 'overflow-hidden rounded-xl border border-slate-800 bg-slate-900';
 const LABEL = { company: 'Company', phone: 'Phone', billing_address: 'Billing address', contact_email: 'Contact email', account_manager: 'Account manager' };
 const money = v => (v == null || v === '' ? '—' : `₹${Number(v).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`);
 const day = d => (d ? new Date(d.length === 10 ? `${d}T00:00:00` : d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
+const ago = iso => { if (!iso) return 'never'; const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : day(iso); };
 const safeUrl = u => { try { const x = new URL(u.startsWith('http') ? u : `https://${u}`); return ['https:', 'http:'].includes(x.protocol) ? x.href : ''; } catch { return ''; } };
 
 function Section({ icon: Icon, title, count, children, right }) {
@@ -98,7 +100,7 @@ export default function CustomerCrm({ customer, canEdit, onCustomerChanged }) {
         </div>
         <div className="flex flex-wrap gap-2">
           <a className={btn} href={a.url} target="_blank" rel="noreferrer noopener"><ExternalLink className="h-3.5 w-3.5" />Open in Freshsales</a>
-          <button type="button" className={btn} disabled={!!busy} onClick={() => { setBusy('refresh'); load(true).finally(() => setBusy('')); }}>{busy === 'refresh' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}Refresh</button>
+          <button type="button" className={btn} disabled={!!busy} onClick={() => { setBusy('refresh'); load(true).finally(() => setBusy('')); }}>{busy === 'refresh' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}Sync now</button>
           {canEdit && <button type="button" className={btn} disabled={!!busy} onClick={() => window.confirm('Unlink this customer from Freshsales? Customer details already filled stay as they are.') && act('unlink', () => api.unlinkCustomerCrm(customer.id), 'Unlinked')}><Link2Off className="h-3.5 w-3.5" />Unlink</button>}
         </div>
       </div>
@@ -140,14 +142,7 @@ export default function CustomerCrm({ customer, canEdit, onCustomerChanged }) {
       </Section>
     </div>
 
-    <Section icon={LifeBuoy} title="Support tickets" count={data.tickets_error ? null : data.tickets.length}>
-      {data.tickets_error ? <p className="px-4 py-4 text-xs text-amber-600">{data.tickets_error}</p> : !data.tickets.length ? <Empty text="No Freshdesk tickets for this customer." /> : <table className="w-full text-left text-xs"><thead className="text-[11px] uppercase tracking-wide text-slate-500"><tr><th className="px-4 py-2 font-medium">Ticket</th><th className="px-2 py-2 font-medium">Status</th><th className="px-2 py-2 font-medium">Priority</th><th className="px-2 py-2 font-medium">Requester</th><th className="px-4 py-2 text-right font-medium">Created</th></tr></thead>
-        <tbody className="divide-y divide-slate-800">{data.tickets.map(t => <tr key={t.id}>
-          <td className="px-4 py-2"><a href={t.url} target="_blank" rel="noreferrer noopener" className="text-slate-100 hover:text-[#c2410c]">#{t.id} {t.subject}</a></td>
-          <td className="px-2 py-2"><span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${['Open', 'Pending'].includes(t.status) ? 'bg-amber-500/10 text-amber-600' : 'bg-slate-800 text-slate-400'}`}>{t.status}</span></td>
-          <td className="px-2 py-2 text-slate-400">{t.priority}</td><td className="px-2 py-2 text-slate-400">{t.requester}</td><td className="px-4 py-2 text-right text-slate-400">{day(t.created_at)}</td>
-        </tr>)}</tbody></table>}
-    </Section>
-    <p className="text-[11px] text-slate-500">Read-only from Freshsales{data.tickets_error ? '' : ' and Freshdesk'} · fetched {day(data.fetched_at)} · only billing customers are looked up.</p>
+    <CrmTickets customerId={customer.id} tickets={data.tickets || []} error={data.tickets_error} contacts={data.contacts || []} canEdit={canEdit} onChanged={() => load()} />
+    <p className="text-[11px] text-slate-500">Stored copy, updated every 30 minutes with only what changed ({data.mode === 'incremental' ? 'last update: changes only' : 'last update: full'}) · synced {ago(data.synced_at || data.fetched_at)} · only billing customers are kept.</p>
   </div>;
 }

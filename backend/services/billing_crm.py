@@ -19,11 +19,9 @@ import httpx
 from fastapi import HTTPException
 
 from core.config import settings
-from services import crm_vault
+from services import billing_blob as blob, crm_vault
 from services.billing_mail import NOISE, PUBLIC_MAIL
 
-CACHE_SECONDS = 600
-_cache = {}
 _lookups = {'at': 0.0, 'stages': {}}
 
 
@@ -132,10 +130,21 @@ class Freshsales:
         rows = await self._call('GET', '/search', params={'q': term[:100], 'include': 'sales_account'})
         return [{'id': str(r['id']), 'name': r.get('name') or '', 'website': r.get('website') or ''} for r in rows or [] if r.get('type') == 'sales_account']
 
-    async def by_account(self, entity, account_id, include):
-        data = await self._call('POST', f'/filtered_search/{entity}', params={'include': include},
-                                json={'filter_rule': [{'attribute': 'sales_account_id', 'operator': 'is_in', 'value': [int(account_id)]}], 'page': 1, 'per_page': 100})
-        return data
+    async def by_account(self, entity, account_id, include, since=None):
+        """Records of one account; with since (ISO UTC), only those changed after it. Up to 500."""
+        rules = [{'attribute': 'sales_account_id', 'operator': 'is_in', 'value': [int(account_id)]}]
+        if since:
+            rules.append({'attribute': 'updated_at', 'operator': 'is_after', 'value': since})
+        merged = {}
+        for page in range(1, 6):
+            data = await self._call('POST', f'/filtered_search/{entity}', params={'include': include}, json={'filter_rule': rules, 'page': page, 'per_page': 100})
+            for key, value in data.items():
+                if isinstance(value, list):
+                    merged.setdefault(key, []).extend(value)
+            total = int((data.get('meta') or {}).get('total') or 0)
+            if page * 100 >= total:
+                break
+        return merged
 
     async def stages(self):
         if time.monotonic() - _lookups['at'] > 3600:
@@ -147,13 +156,14 @@ class Freshsales:
                 pass
         return _lookups['stages']
 
-    async def account(self, account_id):
+    async def account(self, account_id, since=None):
+        """(account, contacts, deals). With since, contacts/deals are only the ones changed after it."""
         if not re.fullmatch(r'\d{1,20}', str(account_id or '')):
             raise HTTPException(422, 'Invalid Freshsales account.')
         data = await self._call('GET', f'/sales_accounts/{account_id}', params={'include': 'owner'})
         acct = data.get('sales_account') or {}
         owners = {str(u['id']): u for u in data.get('users') or []}
-        contacts_data, deals_data, stages = await asyncio.gather(self.by_account('contact', account_id, 'sales_accounts'), self.by_account('deal', account_id, 'deal_stage,owner'), self.stages())
+        contacts_data, deals_data, stages = await asyncio.gather(self.by_account('contact', account_id, 'sales_accounts', since), self.by_account('deal', account_id, 'deal_stage,owner', since), self.stages())
         users = {**owners, **{str(u['id']): u for u in deals_data.get('users') or []}}
         stage_names = {**stages, **{str(s['id']): s for s in deals_data.get('deal_stages') or []}}
         owner = owners.get(str(acct.get('owner_id'))) or {}
@@ -180,52 +190,107 @@ class Freshsales:
             'open_deals_amount': acct.get('open_deals_amount'), 'open_deals_count': acct.get('open_deals_count'),
             'won_deals_amount': acct.get('won_deals_amount'), 'won_deals_count': acct.get('won_deals_count'),
             'last_contacted': acct.get('last_contacted') or '', 'renewal_date': acct.get('renewal_date') or '', 'description': (acct.get('description') or '')[:1000],
-            'linkedin': acct.get('linkedin') or '', 'tags': acct.get('tags') or [], 'url': f"{_host(settings.FRESHSALES_DOMAIN)}/accounts/{acct.get('id') or account_id}",
+            'linkedin': acct.get('linkedin') or '', 'tags': acct.get('tags') or [], 'updated_at': acct.get('updated_at') or '', 'url': f"{_host(settings.FRESHSALES_DOMAIN)}/accounts/{acct.get('id') or account_id}",
         }
         return account, contacts, deals
 
 
-async def tickets(domains, emails):
-    """Freshdesk tickets for the account's domains (company) or contact emails. Returns (tickets, error)."""
-    await ensure()
-    if not fd_configured():
-        return [], missing_message('Freshdesk')
-    token = base64.b64encode(f'{fd_key()}:X'.encode()).decode()
-    base = f'{_host(settings.FRESHDESK_DOMAIN)}/api/v2'
-    out, seen = [], set()
-    async with httpx.AsyncClient(timeout=30, headers={'Authorization': f'Basic {token}'}) as client:
-        async def get(path, params=None):
-            r = await client.get(base + path, params=params)
-            if r.status_code == 429:
+STATUS = {2: 'Open', 3: 'Pending', 4: 'Resolved', 5: 'Closed'}
+PRIORITY = {1: 'Low', 2: 'Medium', 3: 'High', 4: 'Urgent'}
+FD_DENIED = ('Freshdesk refused the API key: the key is valid but its Freshdesk user has no access (deactivated, '
+             'or not a full agent). Save the API key of an active agent in the freshdesk-api-key secret in Key Vault.')
+
+
+def shape_ticket(t):
+    requester = t.get('requester') or {}
+    return {'id': t['id'], 'subject': t.get('subject') or '', 'status': STATUS.get(t.get('status'), str(t.get('status'))), 'status_code': t.get('status'),
+            'priority': PRIORITY.get(t.get('priority'), ''), 'priority_code': t.get('priority'), 'type': t.get('type') or '',
+            'created_at': (t.get('created_at') or '')[:10], 'updated_at': t.get('updated_at') or '', 'due_by': (t.get('due_by') or '')[:10],
+            'requester': requester.get('name') or requester.get('email') or '', 'requester_email': requester.get('email') or '',
+            'company_id': t.get('company_id'), 'url': f"{_host(settings.FRESHDESK_DOMAIN)}/a/tickets/{t['id']}"}
+
+
+class Freshdesk:
+    """Freshdesk v2. Reads for sync; writes only for actions a user clicks in the app."""
+
+    def __init__(self):
+        if not fd_configured():
+            raise HTTPException(503, missing_message('Freshdesk'))
+        token = base64.b64encode(f'{fd_key()}:X'.encode()).decode()
+        self.base = f'{_host(settings.FRESHDESK_DOMAIN)}/api/v2'
+        self.client = httpx.AsyncClient(timeout=30, headers={'Authorization': f'Basic {token}', 'Content-Type': 'application/json'})
+
+    async def close(self):
+        await self.client.aclose()
+
+    async def call(self, method, path, **kw):
+        for attempt in range(2):
+            try:
+                r = await self.client.request(method, self.base + path, **kw)
+            except httpx.HTTPError:
+                raise HTTPException(502, 'Freshdesk could not be reached. Retry.') from None
+            if r.status_code == 429 and attempt == 0:
                 await asyncio.sleep(min(float(r.headers.get('Retry-After') or 2), 10))
-                r = await client.get(base + path, params=params)
-            if r.status_code in (401, 403):
-                raise PermissionError
-            return r.json() if r.is_success else None
-        try:
-            company_ids = []
-            for d in [d for d in domains if d and d not in PUBLIC_MAIL][:3]:
-                found = await get('/search/companies', {'query': f"\"domain:'{d}'\""})
-                company_ids += [c['id'] for c in (found or {}).get('results') or []]
-            queries = [{'company_id': cid} for cid in dict.fromkeys(company_ids)] or [{'email': e} for e in emails[:5]]
-            statuses = {2: 'Open', 3: 'Pending', 4: 'Resolved', 5: 'Closed'}
-            priorities = {1: 'Low', 2: 'Medium', 3: 'High', 4: 'Urgent'}
-            for q in queries:
-                rows = await get('/tickets', {**q, 'updated_since': '2015-01-01T00:00:00Z', 'order_by': 'created_at', 'order_type': 'desc', 'per_page': 50, 'include': 'requester'})
+                continue
+            if r.status_code == 401:
+                raise HTTPException(502, 'Freshdesk refused the API key. Check the freshdesk-api-key secret in Key Vault.')
+            if r.status_code == 403:
+                raise HTTPException(502, FD_DENIED)
+            if r.status_code == 404:
+                raise HTTPException(404, 'That Freshdesk ticket was not found.')
+            if r.status_code == 400:
+                errors = '; '.join(f"{e.get('field')}: {e.get('message')}" for e in (r.json().get('errors') or [])[:3]) if r.headers.get('content-type', '').startswith('application/json') else ''
+                raise HTTPException(422, f'Freshdesk did not accept this: {errors or "invalid request"}.')
+            if r.is_error:
+                raise HTTPException(502, f'Freshdesk request failed (HTTP {r.status_code}).')
+            return r.json() if r.content else {}
+        raise HTTPException(429, 'Freshdesk is busy. Retry in a minute.')
+
+    async def companies_for(self, domains):
+        ids = []
+        for d in [d for d in domains if d and d not in PUBLIC_MAIL][:3]:
+            found = await self.call('GET', '/search/companies', params={'query': f"\"domain:'{d}'\""})
+            ids += [c['id'] for c in found.get('results') or []]
+        return list(dict.fromkeys(ids))
+
+    async def tickets(self, company_ids, emails, since=None):
+        out = {}
+        queries = [{'company_id': cid} for cid in company_ids] or [{'email': e} for e in emails[:5]]
+        for q in queries:
+            for page in range(1, 4):
+                rows = await self.call('GET', '/tickets', params={**q, 'updated_since': since or '2015-01-01T00:00:00Z', 'order_by': 'updated_at', 'order_type': 'desc', 'per_page': 100, 'page': page, 'include': 'requester'})
                 for t in rows or []:
-                    if t['id'] in seen:
-                        continue
-                    seen.add(t['id'])
-                    out.append({'id': t['id'], 'subject': t.get('subject') or '', 'status': statuses.get(t.get('status'), str(t.get('status'))), 'priority': priorities.get(t.get('priority'), ''),
-                                'created_at': (t.get('created_at') or '')[:10], 'updated_at': (t.get('updated_at') or '')[:10],
-                                'requester': ((t.get('requester') or {}).get('name') or (t.get('requester') or {}).get('email') or ''),
-                                'url': f"{_host(settings.FRESHDESK_DOMAIN)}/a/tickets/{t['id']}"})
-        except PermissionError:
-            return [], 'Freshdesk refused the API key (access denied). Save a valid key in the freshdesk-api-key secret in Key Vault to see tickets.'
-        except (httpx.HTTPError, ValueError):
-            return [], 'Freshdesk could not be reached.'
-    out.sort(key=lambda t: t['created_at'], reverse=True)
-    return out[:100], ''
+                    out[t['id']] = shape_ticket(t)
+                if len(rows or []) < 100:
+                    break
+        return list(out.values())
+
+    async def ticket(self, ticket_id):
+        t = await self.call('GET', f'/tickets/{int(ticket_id)}', params={'include': 'conversations,requester'})
+        convs = [{'id': c['id'], 'body': (c.get('body_text') or '')[:20000], 'from': c.get('from_email') or '', 'private': bool(c.get('private')),
+                  'incoming': bool(c.get('incoming')), 'created_at': c.get('created_at') or '', 'source': c.get('source')} for c in t.get('conversations') or []]
+        return {**shape_ticket(t), 'description': (t.get('description_text') or '')[:20000], 'conversations': convs, 'tags': t.get('tags') or [], 'cc_emails': t.get('cc_emails') or []}
+
+    async def reply(self, ticket_id, body):
+        return await self.call('POST', f'/tickets/{int(ticket_id)}/reply', json={'body': as_html(body)})
+
+    async def note(self, ticket_id, body, private=True):
+        return await self.call('POST', f'/tickets/{int(ticket_id)}/notes', json={'body': as_html(body), 'private': bool(private)})
+
+    async def update(self, ticket_id, changes):
+        return shape_ticket(await self.call('PUT', f'/tickets/{int(ticket_id)}', json=changes))
+
+    async def create(self, email, subject, description, priority, status, company_id=None):
+        body = {'email': email, 'subject': subject, 'description': as_html(description), 'priority': int(priority), 'status': int(status)}
+        if company_id:
+            body['company_id'] = int(company_id)
+        return shape_ticket(await self.call('POST', '/tickets', json=body))
+
+
+def as_html(text):
+    """Plain text from the app, escaped, line breaks kept: no HTML is ever passed through."""
+    import html
+    return '<br>'.join(html.escape(line) for line in (text or '').splitlines()) or ' '
 
 
 def score(customer, candidate):
@@ -258,28 +323,116 @@ async def candidates(fs, customer):
     return [c for c in ranked if c['score'] >= 40][:8]
 
 
-async def profile(customer, refresh=False):
-    """Linked account with contacts, deals and tickets (cached 10 minutes)."""
+# ------------------------------------------------- stored snapshot + incremental sync
+
+FULL_EVERY_HOURS = 24
+
+
+def _now():
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+
+
+def _minus(iso, minutes):
+    import datetime as dt
+    t = dt.datetime.strptime(iso, '%Y-%m-%dT%H:%M:%SZ') - dt.timedelta(minutes=minutes)
+    return t.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _age_hours(iso):
+    import datetime as dt
+    if not iso:
+        return 1e9
+    then = dt.datetime.strptime(iso, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=dt.timezone.utc)
+    return (dt.datetime.now(dt.timezone.utc) - then).total_seconds() / 3600
+
+
+async def read_snapshot(owner, customer_id):
+    import gzip
+    import json
+    try:
+        raw = await blob.download(owner, customer_id, blob.blob_path(owner, customer_id, 'crm', 'snapshot', 'crm.json.gz'))
+    except HTTPException as e:
+        if e.status_code in (404, 503):
+            return None
+        raise
+    try:
+        return json.loads(gzip.decompress(raw))
+    except (OSError, ValueError):
+        return None
+
+
+async def write_snapshot(owner, customer_id, data):
+    import gzip
+    import json
+    await blob.upload(owner, customer_id, 'crm', 'snapshot', 'crm.json.gz', gzip.compress(json.dumps(data, default=str).encode()))
+
+
+def _merge(old, new, key='id'):
+    out = {str(r[key]): r for r in old or []}
+    out.update({str(r[key]): r for r in new or []})
+    return list(out.values())
+
+
+def _domains(account, contacts):
+    found = [domain_of(account.get('website'))] + [domain_of(x) for x in account.get('domains') or []] + [domain_of(c['email']) for c in contacts if c.get('email')]
+    return [x for x in dict.fromkeys(found) if x and x not in PUBLIC_MAIL]
+
+
+async def sync(owner, customer, full=False):
+    """Bring the stored CRM snapshot up to date. First time / daily: full fetch.
+    Otherwise only contacts, deals and tickets changed since the last sync."""
     account_id = customer.get('crm_account_id') or ''
     if not account_id:
         return None
     await ensure()
-    hit = _cache.get(account_id)
-    if hit and not refresh and time.monotonic() - hit[0] < CACHE_SECONDS:
-        return hit[1]
+    snap = None if full else await read_snapshot(owner, customer['id'])
+    if snap and snap.get('account', {}).get('id') != str(account_id):
+        snap = None
+    started = _now()
+    incremental = bool(snap) and _age_hours(snap.get('full_at')) < FULL_EVERY_HOURS
+    since = _minus(snap['synced_at'], 10) if incremental else None
     fs = Freshsales()
     try:
-        account, contacts, deals = await fs.account(account_id)
+        account, contacts, deals = await fs.account(account_id, since)
     finally:
         await fs.close()
-    domains = list(dict.fromkeys([domain_of(account['website'])] + [domain_of(x) for x in account['domains']] + [domain_of(c['email']) for c in contacts if c['email']]))
-    domains = [x for x in domains if x and x not in PUBLIC_MAIL]
-    emails = [e for c in contacts for e in c['emails']]
-    ticket_rows, ticket_error = await tickets(domains, emails)
-    data = {'account': account, 'contacts': contacts, 'deals': deals, 'tickets': ticket_rows, 'tickets_error': ticket_error, 'domains': domains,
-            'fetched_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
-    _cache[account_id] = (time.monotonic(), data)
+    if incremental:
+        contacts, deals = _merge(snap['contacts'], contacts), _merge(snap['deals'], deals)
+    deals.sort(key=lambda d: d['created_at'], reverse=True)
+    domains = _domains(account, contacts)
+    ticket_rows = snap.get('tickets', []) if incremental else []
+    company_ids = (snap or {}).get('company_ids') if incremental else None
+    ticket_error = ''
+    if fd_configured():
+        fd = Freshdesk()
+        try:
+            if company_ids is None:
+                company_ids = await fd.companies_for(domains)
+            fresh = await fd.tickets(company_ids, [e for c in contacts for e in c['emails']], since)
+            ticket_rows = _merge(ticket_rows, fresh)
+        except HTTPException as e:
+            ticket_error = e.detail
+        finally:
+            await fd.close()
+    else:
+        ticket_error = missing_message('Freshdesk')
+    ticket_rows.sort(key=lambda t: t.get('updated_at') or '', reverse=True)
+    data = {'account': account, 'contacts': contacts, 'deals': deals, 'tickets': ticket_rows[:500], 'tickets_error': ticket_error,
+            'company_ids': company_ids or [], 'domains': domains, 'synced_at': started,
+            'full_at': snap.get('full_at') if incremental else started, 'mode': 'incremental' if incremental else 'full',
+            'fetched_at': started}
+    await write_snapshot(owner, customer['id'], data)
     return data
+
+
+async def profile(owner, customer, refresh=False):
+    """Stored snapshot; synced first when missing, or incrementally when refresh is asked."""
+    if not customer.get('crm_account_id'):
+        return None
+    snap = None if refresh else await read_snapshot(owner, customer['id'])
+    if snap and snap.get('account', {}).get('id') == str(customer['crm_account_id']):
+        return snap
+    return await sync(owner, customer)
 
 
 FIELD_SOURCES = {
