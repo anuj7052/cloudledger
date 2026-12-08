@@ -7,7 +7,7 @@ import { errorMessage } from '../utils/apiError';
 import { billingMoney, billingMonth, documentStatus } from '../utils/billingPresentation';
 import BillingLedger, { LedgerImport } from '../components/Common/BillingLedger';
 import BillingServices from '../components/Common/BillingServices';
-import AzureLinks, { CustomerAzureLinks } from '../components/Common/AzureLinks';
+import AzureLinks, { CustomerAzureChip } from '../components/Common/AzureLinks';
 import { CustomerDirectory, CustomerHeader, ProfileTabs } from '../components/billing-ui/crm';
 import { BillingPage, BillingNotice, BillingEmpty, BillingSettingsTabs, billingInput as input, billingButton as primary, billingSecondary as secondary, billingPanel as panel } from '../components/billing-ui/workspace';
 
@@ -118,16 +118,14 @@ function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
   const pending = data?.documents.filter(d => d.status === 'needs_review').length || 0;
   const documents = (data?.documents || []).filter(d => (onlyReview ? d.status === 'needs_review' : docFilter === 'void' ? d.status === 'void' : docFilter === 'confirmed' ? d.status === 'confirmed' : d.status !== 'void'));
   const reviewDoc = review ? (data?.documents || []).find(d => d.id === review) : null;
-  const small = 'inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-700 px-3 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50';
   return <BillingPage>
     <nav aria-label="Breadcrumb" className="-mt-2 flex items-center gap-1.5 text-sm text-slate-500"><Link to="/azure-billing" className="inline-flex items-center gap-1 hover:text-[#ea580c]"><ArrowLeft size={14} />Customers</Link><span aria-hidden="true">/</span><span className="truncate text-slate-300">{customer.name}</span></nav>
-    <CustomerHeader customer={customer} summary={summary} canEdit={canEdit} actions={<>
-      {canEdit && <button className={small} onClick={() => { setView('bills'); setUploading(true); }}><Upload size={15} />Upload bill</button>}
-      <button className={small} disabled={busy} onClick={() => run(async () => saveFile(await api.exportBillingWorkbook(customer.id), 'billing-report.xlsx'))}><Download size={15} />Export</button>
-    </>} />
+    <CustomerHeader customer={customer} summary={summary} canEdit={canEdit} extra={<CustomerAzureChip customerId={customer.id} />} menu={[
+      ...(canEdit ? [['Upload bill', Upload, () => { setView('bills'); setUploading(true); }]] : []),
+      ['Export to Excel', Download, () => run(async () => saveFile(await api.exportBillingWorkbook(customer.id), 'billing-report.xlsx'))],
+    ]} />
     {!!customer.archived && <BillingNotice>This customer is archived. Restore it in Customer details to make changes.</BillingNotice>}
     {error && <BillingNotice error>{error}</BillingNotice>}{message && <BillingNotice>{message}</BillingNotice>}
-    <CustomerAzureLinks customerId={customer.id} />
     <ProfileTabs value={view} onChange={setView} items={[['monthly', 'Monthly billing', CalendarRange], ['services', 'Services & POs', Layers], ['bills', 'Bills & uploads', FileText, pending], ['details', 'Customer details', Building2]]} />
     {view === 'monthly' && <BillingLedger customerId={customer.id} canEdit={canEdit} initialReview={params.get('review') === '1'} initialMonth={params.get('month') || ''} />}
     {view === 'services' && <BillingServices customerId={customer.id} canEdit={canEdit} />}

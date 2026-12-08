@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowUpRight, Building2, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Cloud, FileText, Layers, Plus, RefreshCw, Search, ShieldCheck, TrendingUp, Wallet } from 'lucide-react';
 import { fetchBillingDashboard, listBillingCustomers } from '../api/client';
 import { errorMessage } from '../utils/apiError';
-import { dashboardFilters, dashboardPayload, exactDays, monthRange, rollingRange } from '../utils/billingDashboard';
+import { dashboardFilters, dashboardPayload, exactDays, fyLabel, fyRange, fyStart, monthRange, rollingRange } from '../utils/billingDashboard';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../components/billing-ui/card';
 import { BillingPage, BillingNotice } from '../components/billing-ui/workspace';
 import CompanyBillingView from '../components/Common/CompanyBillingView';
@@ -153,6 +153,7 @@ function CustomerTable({ rows, fmtShort }) {
 
 function periodLabel(filters) {
   const fmt = (d, opts) => new Date(`${d}T00:00:00`).toLocaleDateString('en-GB', opts);
+  if (filters.mode === 'fy') return `${fyLabel(Number(filters.from.slice(0, 4)))} · Apr–Mar`;
   if (filters.mode === 'rolling') return `Last ${filters.rolling || 1} month${filters.rolling > 1 ? 's' : ''}`;
   if (filters.mode === 'month') return fmt(filters.from, { month: 'short', year: 'numeric' });
   return `${fmt(filters.from, { day: 'numeric', month: 'short', year: 'numeric' })} – ${fmt(filters.to, { day: 'numeric', month: 'short', year: 'numeric' })}`;
@@ -177,6 +178,22 @@ function CustomerPicker({ value, onChange }) {
   </label>;
 }
 
+const fyChoices = () => Array.from({ length: 6 }, (_, i) => fyStart() - i);
+
+/* Always-visible financial-year switch next to the calendar picker. */
+function FinancialYearPicker({ filters, change }) {
+  const current = filters.mode === 'fy' ? String(Number(filters.from.slice(0, 4))) : '';
+  return <label className="relative inline-flex items-center">
+    <span className="sr-only">Financial year</span>
+    <select value={current} onChange={e => e.target.value && change({ mode: 'fy', rolling: 0, ...fyRange(Number(e.target.value)) })}
+      className="h-10 appearance-none rounded-lg border border-slate-700 bg-slate-900 pl-3 pr-8 text-sm font-semibold text-slate-200 shadow-sm hover:border-[#ea580c] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]">
+      {!current && <option value="">Financial year…</option>}
+      {fyChoices().map(y => <option key={y} value={y}>{fyLabel(y)}{y === fyStart() ? ' (current)' : ''}</option>)}
+    </select>
+    <ChevronDown size={14} className="pointer-events-none absolute right-3 text-slate-400" />
+  </label>;
+}
+
 function PeriodPicker({ filters, year, month, change, tab }) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState(filters.mode);
@@ -195,9 +212,10 @@ function PeriodPicker({ filters, year, month, change, tab }) {
       <CalendarDays size={16} className="text-[#ea580c]" />{periodLabel(filters)}<ChevronDown size={14} className={`transition ${open ? 'rotate-180' : ''}`} />
     </button>
     {open && <div role="dialog" aria-label="Choose period" className="absolute right-0 z-30 mt-2 w-80 space-y-3 rounded-xl border border-slate-700 bg-slate-900 p-3 shadow-xl">
-      <div className="grid grid-cols-3 rounded-lg bg-slate-800/60 p-1" role="tablist">
-        {[['rolling', 'Rolling'], ['month', 'By Month'], ['range', 'Custom']].map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={view === value} className={tab(view === value)} onClick={() => setView(value)}>{label}</button>)}
+      <div className="grid grid-cols-4 rounded-lg bg-slate-800/60 p-1" role="tablist">
+        {[['fy', 'Fin. year'], ['rolling', 'Rolling'], ['month', 'By month'], ['range', 'Custom']].map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={view === value} className={tab(view === value)} onClick={() => setView(value)}>{label}</button>)}
       </div>
+      {view === 'fy' && <div className="grid grid-cols-2 gap-2">{fyChoices().map(y => <button key={y} type="button" className={tab(filters.mode === 'fy' && filters.from === fyRange(y).from, 'border border-slate-700 py-2 text-sm')} onClick={() => pick({ mode: 'fy', rolling: 0, ...fyRange(y) })}>{fyLabel(y)}{y === fyStart() && <span className="ml-1 text-[10px] font-normal opacity-80">current</span>}</button>)}</div>}
       {view === 'rolling' && <div className="grid grid-cols-4 gap-2">{[1, 3, 6, 12].map(n => <button key={n} type="button" className={tab(filters.mode === 'rolling' && filters.rolling === n, 'border border-slate-700 py-2 text-sm')} onClick={() => pick({ mode: 'rolling', rolling: n, ...rollingRange(n) })}>{n}M</button>)}</div>}
       {view === 'month' && <div className="space-y-2">
         <div className="flex items-center justify-between"><button type="button" aria-label="Previous year" className={tab(false)} onClick={() => setPickYear(pickYear - 1)}><ChevronLeft size={16} /></button><span className="text-sm font-semibold text-slate-200">{pickYear}</span><button type="button" aria-label="Next year" className={tab(false)} onClick={() => setPickYear(pickYear + 1)}><ChevronRight size={16} /></button></div>
@@ -228,7 +246,7 @@ export default function BillingDashboard() {
   const year = Number(filters.from.slice(0, 4)) || new Date().getFullYear();
   const month = Number(filters.from.slice(5, 7)) || 1;
   const tab = (on, extra = '') => `rounded-md px-3 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c] ${on ? 'bg-[#ea580c] text-[#ffffff] shadow-sm' : 'text-slate-500 hover:bg-[#ffedd5] hover:text-[#9a3412]'} ${extra}`;
-  return <BillingPage title="Billing overview" actions={<div className="flex flex-wrap items-center gap-2"><CustomerPicker value={filters.customer} onChange={customer => change({ customer })} /><PeriodPicker filters={filters} year={year} month={month} change={change} tab={tab} /></div>}>
+  return <BillingPage title="Billing overview" actions={<div className="flex flex-wrap items-center gap-2"><CustomerPicker value={filters.customer} onChange={customer => change({ customer })} /><FinancialYearPicker filters={filters} change={change} /><PeriodPicker filters={filters} year={year} month={month} change={change} tab={tab} /></div>}>
     <DashboardReport key={JSON.stringify(filters)} filters={filters} onMetadata={noop} onCustomer={customer => change({ customer })} />
   </BillingPage>;
 }

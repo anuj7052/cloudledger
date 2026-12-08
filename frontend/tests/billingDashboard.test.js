@@ -27,3 +27,19 @@ describe('rolling billing periods', () => {
     expect(rollingRange(12, now)).toEqual({ from: '2025-11-01', to: '2026-10-31' });
   });
 });
+
+import { fyLabel, fyRange, fyStart } from '../src/utils/billingDashboard';
+describe('financial year periods', () => {
+  it('opens on the current April–March financial year by default', () => {
+    const f = dashboardFilters(new URLSearchParams(''), new Date(2026, 11, 8));
+    expect(f.mode).toBe('fy');
+    expect([f.from, f.to]).toEqual(['2026-04-01', '2027-03-31']);
+    expect(fyStart(new Date(2027, 2, 31))).toBe(2026);
+    expect(fyStart(new Date(2027, 3, 1))).toBe(2027);
+    expect(fyRange(2025)).toEqual({ from: '2025-04-01', to: '2026-03-31' });
+    expect(fyLabel(2026)).toBe('FY 26-27');
+  });
+  it('keeps old month links working', () => {
+    expect(dashboardFilters(new URLSearchParams('from=2026-10-01&to=2026-10-31')).mode).toBe('month');
+  });
+});

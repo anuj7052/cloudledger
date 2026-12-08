@@ -4,9 +4,22 @@ export function monthRange(year, month) {
   return { from: `${year}-${pad(month)}-01`, to: `${year}-${pad(month)}-${pad(days)}` };
 }
 
+/** Indian financial year starting 1 April of `start`. */
+export function fyStart(date = new Date()) {
+  return date.getMonth() >= 3 ? date.getFullYear() : date.getFullYear() - 1;
+}
+export function fyRange(start) {
+  return { from: `${start}-04-01`, to: `${start + 1}-03-31` };
+}
+export function fyLabel(start) {
+  return `FY ${String(start).slice(2)}-${String(start + 1).slice(2)}`;
+}
+
 export function dashboardFilters(params, now = new Date()) {
-  const defaults = monthRange(now.getFullYear(), now.getMonth() + 1);
-  const mode = ['range', 'rolling'].includes(params.get('mode')) ? params.get('mode') : 'month';
+  // With no period in the link the overview opens on the current financial year.
+  const defaults = fyRange(fyStart(now));
+  const asked = params.get('mode');
+  const mode = ['range', 'rolling', 'month', 'fy'].includes(asked) ? asked : params.get('from') ? 'month' : 'fy';
   return { mode, rolling: Number(params.get('rolling')) || 0,
     from: params.get('from') || defaults.from, to: params.get('to') || defaults.to,
     source: params.get('source') === 'invoices' ? 'invoices' : 'ledger',

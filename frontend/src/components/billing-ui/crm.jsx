@@ -266,59 +266,73 @@ function RowMenu({ open, onToggle, onClose, customer, canEdit, onDelete }) {
 }
 
 /** Header card for one customer: identity, contact, account facts and KPI tiles. */
-export function CustomerHeader({ customer, summary, canEdit, actions }) {
+function MoreMenu({ items }) {
+  const [open, setOpen] = useState(false);
+  if (!items.length) return null;
+  return (
+    <div className="relative" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
+      <button type="button" aria-haspopup="menu" aria-expanded={open} aria-label="More actions" onClick={() => setOpen(v => !v)} className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-700 px-2.5 text-sm text-slate-300 hover:bg-slate-800"><MoreHorizontal className="h-4 w-4" /><span className="hidden sm:inline">More</span></button>
+      {open && <div role="menu" className="absolute right-0 z-30 mt-1.5 w-48 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 py-1 shadow-xl">
+        {items.map(([label, Icon, action, tone]) => typeof action === 'string'
+          ? <Link key={label} role="menuitem" to={action} className={`flex items-center gap-2 px-3 py-2 text-sm hover:bg-slate-800 ${tone || 'text-slate-200'}`}><Icon className="h-4 w-4" />{label}</Link>
+          : <button key={label} type="button" role="menuitem" onClick={() => { setOpen(false); action(); }} className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-slate-800 ${tone || 'text-slate-200'}`}><Icon className="h-4 w-4" />{label}</button>)}
+      </div>}
+    </div>
+  );
+}
+
+/* Compact profile band: identity on the left, three lifetime figures and the
+   main action on the right. Everything else lives in the tabs or "More". */
+export function CustomerHeader({ customer, summary, canEdit, menu = [], extra = null }) {
   const s = summary || {};
   const cur = s.currency || 'INR';
   const margin = num(s.billed) > 0 && s.profit != null ? (num(s.profit) / num(s.billed)) * 100 : null;
   const id = encodeURIComponent(customer.id);
-  const facts = [
-    ['Company', customer.company && customer.company !== customer.name ? customer.company : ''],
-    ['GSTIN', customer.gstin], ['Account manager', customer.account_manager], ['Payment terms', customer.payment_terms],
-    ['Customer since', s.first_period ? billingMonth(s.first_period) : ''],
-  ].filter(([, v]) => v);
+  const due = num(s.due) > 0.005;
+  const meta = [
+    customer.contact_email && <a key="m" href={`mailto:${customer.contact_email}`} className="inline-flex items-center gap-1 hover:text-[#ea580c]"><Mail className="h-3.5 w-3.5" />{customer.contact_email}</a>,
+    customer.phone && <a key="p" href={`tel:${customer.phone.replace(/\s/g, '')}`} className="inline-flex items-center gap-1 hover:text-[#ea580c]"><Phone className="h-3.5 w-3.5" />{customer.phone}</a>,
+    customer.account_manager && <span key="a" className="inline-flex items-center gap-1"><UserRound className="h-3.5 w-3.5" />{customer.account_manager}</span>,
+    customer.gstin && <span key="g">GSTIN {customer.gstin}</span>,
+    s.first_period && <span key="s">Since {billingMonth(s.first_period)}</span>,
+  ].filter(Boolean);
+  const stats = [
+    ['Lifetime billed', compactMoney(s.billed, cur), fullMoney(s.billed, cur), 'text-slate-100'],
+    ['Profit', compactMoney(s.profit, cur), margin != null ? `${fullMoney(s.profit, cur)} · ${margin.toFixed(1)}% margin` : 'Needs both amounts', s.profit == null ? 'text-slate-500' : num(s.profit) >= 0 ? 'text-emerald-500' : 'text-rose-500', margin != null ? `${margin.toFixed(0)}%` : ''],
+    ['Outstanding', due ? compactMoney(s.due, cur) : 'Clear', fullMoney(s.due, cur), due ? 'text-amber-500' : 'text-emerald-500'],
+  ];
+  const more = [
+    ...(canEdit && !customer.archived ? [['Credit note', Undo2, `/azure-billing/entries?customer=${id}&mode=cn`, 'text-violet-500']] : []),
+    ...menu,
+  ];
   return (
-    <section className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-sm">
-      <div className="flex flex-wrap items-start justify-between gap-4 p-5 sm:p-6">
-        <div className="flex min-w-0 items-start gap-4">
-          <Avatar name={customer.name} size="lg" />
+    <section className="rounded-xl border border-slate-800 bg-slate-900 px-4 py-3.5 shadow-sm sm:px-5">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <Avatar name={customer.name} />
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2"><h1 className="truncate text-2xl font-semibold tracking-tight text-slate-100">{customer.name}</h1><StatusBadge status={customer.status} archived={customer.archived} /></div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-400">
-              {customer.contact_email ? <a href={`mailto:${customer.contact_email}`} className="inline-flex items-center gap-1.5 hover:text-[#ea580c]"><Mail className="h-3.5 w-3.5" />{customer.contact_email}</a> : <span className="inline-flex items-center gap-1.5 text-slate-500"><Mail className="h-3.5 w-3.5" />No email</span>}
-              {customer.phone && <a href={`tel:${customer.phone.replace(/\s/g, '')}`} className="inline-flex items-center gap-1.5 hover:text-[#ea580c]"><Phone className="h-3.5 w-3.5" />{customer.phone}</a>}
-              {customer.account_manager && <span className="inline-flex items-center gap-1.5"><UserRound className="h-3.5 w-3.5" />{customer.account_manager}</span>}
+            <div className="flex min-w-0 items-center gap-2"><h1 className="truncate text-lg font-semibold tracking-tight text-slate-100">{customer.name}</h1><StatusBadge status={customer.status} archived={customer.archived} /></div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500">{meta.length ? meta : <span>No contact details yet</span>}{extra}</div>
+          </div>
+        </div>
+        <dl className="flex items-center divide-x divide-slate-800">
+          {stats.map(([label, value, title, tone, sub]) => (
+            <div key={label} className="px-4 first:pl-0" title={title}>
+              <dt className="text-[11px] font-medium uppercase tracking-wide text-slate-500">{label}</dt>
+              <dd className={`text-base font-semibold tabular-nums ${tone}`}>{value}{sub && <span className="ml-1 text-[11px] font-medium text-slate-500">{sub}</span>}</dd>
             </div>
-            {facts.length > 0 && <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-xs">{facts.map(([k, v]) => <div key={k} className="flex gap-1.5"><dt className="text-slate-500">{k}</dt><dd className="font-medium text-slate-300">{v}</dd></div>)}</dl>}
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-2">
+          ))}
+        </dl>
+        <div className="flex items-center gap-2">
           {canEdit && !customer.archived && <Link to={`/azure-billing/entries?customer=${id}`} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#ea580c] px-3 text-sm font-semibold text-white shadow-sm hover:bg-[#c2410c]"><ReceiptText className="h-4 w-4" />Add bill</Link>}
-          {canEdit && !customer.archived && <Link to={`/azure-billing/entries?customer=${id}&mode=cn`} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-violet-500/40 px-3 text-sm font-medium text-violet-500 hover:bg-violet-500/10"><Undo2 className="h-4 w-4" />Credit note</Link>}
-          {actions}
+          <MoreMenu items={more} />
         </div>
       </div>
-      <div className="grid grid-cols-2 gap-px border-t border-slate-800 bg-slate-800 sm:grid-cols-3 lg:grid-cols-6">
-        {[
-          ['Billed', compactMoney(s.billed, cur), fullMoney(s.billed, cur), 'text-slate-100', s.last_period ? `to ${billingMonth(s.last_period)}` : 'No entries yet'],
-          ['Distributor cost', compactMoney(s.distributor_cost, cur), fullMoney(s.distributor_cost, cur), 'text-slate-100', (s.distributors || []).slice(0, 2).join(', ') || '—'],
-          ['Credit notes', compactMoney(s.credits, cur), fullMoney(s.credits, cur), 'text-violet-500', `${s.credit_notes || 0} CN${s.credit_notes === 1 ? '' : 's'}`],
-          ['Profit', compactMoney(s.profit, cur), fullMoney(s.profit, cur), s.profit == null ? 'text-slate-500' : num(s.profit) >= 0 ? 'text-emerald-500' : 'text-rose-500', margin != null ? `${margin.toFixed(1)}% margin` : 'Needs both amounts'],
-          ['Received', compactMoney(s.received, cur), fullMoney(s.received, cur), 'text-slate-100', 'Payments recorded'],
-          ['Outstanding', num(s.due) > 0.005 ? compactMoney(s.due, cur) : 'Clear', fullMoney(s.due, cur), num(s.due) > 0.005 ? 'text-amber-500' : 'text-emerald-500', num(s.due) > 0.005 ? 'Follow up in Pending bills' : 'Nothing due'],
-        ].map(([label, value, title, tone, hint]) => (
-          <div key={label} className="bg-slate-900 p-4">
-            <p className="text-xs font-medium text-slate-500">{label}</p>
-            <p className={`mt-1 text-lg font-semibold tabular-nums ${tone}`} title={title}>{value}</p>
-            <p className="mt-0.5 truncate text-[11px] text-slate-500">{hint}</p>
-          </div>
-        ))}
-      </div>
-      {(s.other_currency_rows || 0) > 0 && <p className="flex items-center gap-1.5 border-t border-slate-800 px-5 py-2 text-xs text-amber-600"><AlertCircle className="h-3.5 w-3.5" />{s.other_currency_rows} record{s.other_currency_rows === 1 ? '' : 's'} in another currency are not included in these totals.</p>}
+      {(s.other_currency_rows || 0) > 0 && <p className="mt-2 flex items-center gap-1.5 text-xs text-amber-600"><AlertCircle className="h-3.5 w-3.5" />{s.other_currency_rows} record{s.other_currency_rows === 1 ? '' : 's'} in another currency are not included in these totals.</p>}
     </section>
   );
 }
 
-/** Pill-style section tabs used inside the customer profile. */
 export function ProfileTabs({ items, value, onChange }) {
   return (
     <nav aria-label="Customer sections" className="flex gap-1 overflow-x-auto overflow-y-hidden border-b border-slate-800">

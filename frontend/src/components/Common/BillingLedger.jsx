@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, Archive, FileSpreadsheet, Filter, History, Info, Layers, Loader2, Pencil, Plus, RotateCcw, Search, StickyNote, X } from 'lucide-react';
+import { AlertTriangle, Archive, ChevronDown, FileSpreadsheet, Filter, History, Info, Layers, Loader2, Pencil, Plus, RotateCcw, Search, StickyNote, X } from 'lucide-react';
 import { Bar, CartesianGrid, Cell, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
@@ -10,10 +10,10 @@ import Modal from './Modal';
 
 /*
  * Customer profile → Monthly billing.
- *   CRM filter bar (period, month, subscription, distributor, payment, type,
- *   search) → KPIs for the filtered view → month chart + top subscriptions →
- *   month strip → every matching bill / extra / credit note, grouped by month
- *   ("All months" by default) → subscriptions list.
+ *   compact filter row (period, month, "Filters" for subscription /
+ *   distributor / payment, search) → 4 KPIs for the filtered view → trend
+ *   chart (click a month) → every matching bill / extra / credit note grouped
+ *   by month ("All months" by default) → collapsed subscriptions list.
  * Editing opens a dialog instead of expanding the page.
  */
 
@@ -168,6 +168,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
   const [reviewOnly, setReviewOnly] = useState(initialReview);
   const [archived, setArchived] = useState(false);
   const [search, setSearch] = useState('');
+  const [moreOpen, setMoreOpen] = useState(false);
   useEffect(() => {
     let live = true;
     api.listBillingExtraCharges(customerId).then(d => { if (live) setExtras(d.items || []); }).catch(() => {});
@@ -189,7 +190,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
   const distributors = [...new Set(all.map(r => r.distributor).filter(Boolean))].sort();
   const inRange = p => range === 'all' ? true : range.startsWith('fy:') ? fyOf(p) === Number(range.slice(3)) : range.startsWith('y:') ? p.startsWith(range.slice(2)) : (!from || p >= from) && (!to || p <= to);
   const q = search.trim().toLowerCase();
-  // Everything except the month pick and the type tab: the chart and month strip use this.
+  // Everything except the month pick and the type tab: the chart uses this.
   const base = all.filter(r => inRange(r.period)
     && (archived || !r.archived)
     && (!sub || r.sub === sub)
@@ -201,10 +202,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
   const shown = scoped.filter(r => type === 'all' || r.kind === type);
   const totals = sum(shown);
   const byMonth = [...new Set(base.map(r => r.period))].sort().map(period => ({ period, ...sum(base.filter(r => r.period === period && (type === 'all' || r.kind === type))) })).map(m => ({ ...m, cost: m.cost - m.credit }));
-  const strip = [...byMonth].reverse();
-  const maxBilled = Math.max(1, ...strip.map(m => m.billed));
   const groups = [...new Set(shown.map(r => r.period))].sort().reverse().map(period => ({ period, rows: shown.filter(r => r.period === period), t: sum(shown.filter(r => r.period === period)) }));
-  const topSubs = Object.entries(shown.filter(r => r.kind === 'entry' && r.countable).reduce((m, r) => ({ ...m, [r.sub]: (m[r.sub] || 0) + (r.billed || 0) }), {})).sort((a, b) => b[1] - a[1]).slice(0, 5);
   const billsBySubMonth = shown.reduce((m, r) => (r.kind === 'entry' ? { ...m, [`${r.period}:${r.sub}`]: (m[`${r.period}:${r.sub}`] || 0) + 1 } : m), {});
   const reviewCount = all.filter(r => r.kind === 'entry' && r.review && !r.archived).length;
   const otherCurrency = shown.some(r => r.currency !== 'INR');
@@ -221,109 +219,85 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
     archived && ['Including archived', () => setArchived(false)],
     q && [`Search: “${search.trim()}”`, () => setSearch('')],
   ].filter(Boolean);
+  const extraCount = [sub, distributor, pay, reviewOnly, archived].filter(Boolean).length;
   const clearAll = () => { setMonth(''); setRange('all'); setFrom(''); setTo(''); setSub(''); setDistributor(''); setPay(''); setType('all'); setReviewOnly(false); setArchived(false); setSearch(''); };
   const pickMonth = p => { setMonth(cur => (cur === p ? '' : p)); setReviewOnly(false); };
   const scopeTitle = month ? billingMonth(month) : rangeLabel === 'All time' ? 'All months' : rangeLabel;
 
   return (
-    <section className="space-y-5">
+    <section className="space-y-4">
       {error && <BillingNotice error>{error}</BillingNotice>}
-      {reviewCount > 0 && !reviewOnly && <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm"><span className="flex items-center gap-2 text-amber-600"><AlertTriangle className="h-4 w-4" />{reviewCount === 1 ? '1 bill needs checking and is' : `${reviewCount} bills need checking and are`} left out of totals.</span><button type="button" className="font-semibold text-amber-600 underline" onClick={() => { setMonth(''); setRange('all'); setReviewOnly(true); }}>Show them</button></div>}
+      {reviewCount > 0 && !reviewOnly && <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs"><span className="flex items-center gap-2 text-amber-600"><AlertTriangle className="h-3.5 w-3.5" />{reviewCount === 1 ? '1 bill needs checking and is' : `${reviewCount} bills need checking and are`} left out of totals.</span><button type="button" className="font-semibold text-amber-600 underline" onClick={() => { setMonth(''); setRange('all'); setReviewOnly(true); }}>Show them</button></div>}
 
-      {/* Filter bar */}
-      <div className={`${card} p-3`}>
-        <div className="flex flex-wrap items-center gap-2">
-          <Filter className="h-4 w-4 shrink-0 text-slate-500" />
-          <select aria-label="Period" className={select} value={range} onChange={e => { setRange(e.target.value); setMonth(''); }}>
-            <option value="all">All time</option>
-            {fys.map(y => <option key={`fy${y}`} value={`fy:${y}`}>{fyLabel(y)}</option>)}
-            {years.map(y => <option key={`y${y}`} value={`y:${y}`}>Year {y}</option>)}
-            <option value="custom">Custom range…</option>
-          </select>
-          {range === 'custom' && <><input type="month" aria-label="From month" className={select} value={from} onChange={e => { setFrom(e.target.value); setMonth(''); }} /><span className="text-xs text-slate-500">to</span><input type="month" aria-label="To month" className={select} value={to} onChange={e => { setTo(e.target.value); setMonth(''); }} /></>}
-          <select aria-label="Month" className={select} value={month} onChange={e => setMonth(e.target.value)}><option value="">All months</option>{[...periods].reverse().filter(inRange).map(p => <option key={p} value={p}>{billingMonth(p)}</option>)}</select>
-          <select aria-label="Subscription" className={`${select} max-w-[12rem]`} value={sub} onChange={e => setSub(e.target.value)}><option value="">All subscriptions</option>{(data.workloads || []).filter(w => archived || !w.archived).map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select>
-          {distributors.length > 0 && <select aria-label="Distributor" className={select} value={distributor} onChange={e => setDistributor(e.target.value)}><option value="">All distributors</option>{distributors.map(d => <option key={d}>{d}</option>)}</select>}
-          <select aria-label="Payment" className={select} value={pay} onChange={e => setPay(e.target.value)}><option value="">Any payment</option>{Object.entries(PAY).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}</select>
-          <label className="relative min-w-[10rem] flex-1"><Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" /><input className="h-8 w-full rounded-md border border-slate-700 bg-slate-950 pl-8 pr-2 text-xs text-slate-100 outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]" aria-label="Search records" placeholder="Search invoice, subscription, notes…" value={search} onChange={e => setSearch(e.target.value)} /></label>
-          {canEdit && <Link to={`/azure-billing/entries?customer=${encodeURIComponent(customerId)}`} className={`${primary} h-8 text-xs`}><Plus className="h-3.5 w-3.5" />Add bill</Link>}
+      {/* Filter bar: the common filters inline, the rest under "Filters" */}
+      <div className="flex flex-wrap items-center gap-2">
+        <select aria-label="Period" className={select} value={range} onChange={e => { setRange(e.target.value); setMonth(''); }}>
+          <option value="all">All time</option>
+          {fys.map(y => <option key={`fy${y}`} value={`fy:${y}`}>{fyLabel(y)}</option>)}
+          {years.map(y => <option key={`y${y}`} value={`y:${y}`}>Year {y}</option>)}
+          <option value="custom">Custom range…</option>
+        </select>
+        {range === 'custom' && <><input type="month" aria-label="From month" className={select} value={from} onChange={e => { setFrom(e.target.value); setMonth(''); }} /><span className="text-xs text-slate-500">to</span><input type="month" aria-label="To month" className={select} value={to} onChange={e => { setTo(e.target.value); setMonth(''); }} /></>}
+        <select aria-label="Month" className={select} value={month} onChange={e => setMonth(e.target.value)}><option value="">All months</option>{[...periods].reverse().filter(inRange).map(p => <option key={p} value={p}>{billingMonth(p)}</option>)}</select>
+        <div className="relative" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setMoreOpen(false); }}>
+          <button type="button" aria-expanded={moreOpen} onClick={() => setMoreOpen(v => !v)} className={`${select} inline-flex items-center gap-1.5 font-medium ${extraCount ? 'border-[#fdba74] text-[#c2410c]' : ''}`}><Filter className="h-3.5 w-3.5" />Filters{extraCount > 0 && <span className="rounded-full bg-[#ea580c] px-1.5 text-[10px] font-semibold text-white">{extraCount}</span>}</button>
+          {moreOpen && <div className="absolute left-0 z-30 mt-1.5 w-64 space-y-2.5 rounded-xl border border-slate-700 bg-slate-900 p-3 shadow-xl">
+            <label className="block text-[11px] font-medium text-slate-500">Subscription<select className={`${select} mt-1 w-full`} value={sub} onChange={e => setSub(e.target.value)}><option value="">All subscriptions</option>{(data.workloads || []).filter(w => archived || !w.archived).map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
+            {distributors.length > 0 && <label className="block text-[11px] font-medium text-slate-500">Distributor<select className={`${select} mt-1 w-full`} value={distributor} onChange={e => setDistributor(e.target.value)}><option value="">All distributors</option>{distributors.map(d => <option key={d}>{d}</option>)}</select></label>}
+            <label className="block text-[11px] font-medium text-slate-500">Payment<select className={`${select} mt-1 w-full`} value={pay} onChange={e => setPay(e.target.value)}><option value="">Any payment</option>{Object.entries(PAY).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}</select></label>
+            <label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={reviewOnly} onChange={e => setReviewOnly(e.target.checked)} />Only bills to check</label>
+            <label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={archived} onChange={e => setArchived(e.target.checked)} />Include archived</label>
+          </div>}
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-md border border-slate-700 p-0.5" role="tablist" aria-label="Record type">{TYPES.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={type === k} onClick={() => setType(k)} className={`rounded px-2.5 py-1 text-xs font-medium ${type === k ? 'bg-[#ffedd5] text-[#9a3412]' : 'text-slate-400 hover:text-slate-200'}`}>{l}</button>)}</div>
-          <label className="flex items-center gap-1.5 text-xs text-slate-400"><input type="checkbox" checked={reviewOnly} onChange={e => setReviewOnly(e.target.checked)} />To check only</label>
-          <label className="flex items-center gap-1.5 text-xs text-slate-400"><input type="checkbox" checked={archived} onChange={e => setArchived(e.target.checked)} />Show archived</label>
-          {chips.length > 0 && <div className="flex flex-wrap items-center gap-1.5 sm:ml-auto">{chips.map(([label, clear]) => <span key={label} className="inline-flex items-center gap-1 rounded-full bg-slate-800 py-0.5 pl-2.5 pr-1 text-[11px] text-slate-300">{label}<button type="button" aria-label={`Remove filter ${label}`} onClick={clear} className="rounded-full p-0.5 hover:bg-slate-700"><X className="h-3 w-3" /></button></span>)}<button type="button" onClick={clearAll} className="text-[11px] font-semibold text-[#c2410c] hover:underline">Clear all</button></div>}
-        </div>
+        <label className="relative min-w-[10rem] flex-1 sm:max-w-xs"><Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" /><input className="h-8 w-full rounded-md border border-slate-700 bg-slate-950 pl-8 pr-2 text-xs text-slate-100 outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]" aria-label="Search records" placeholder="Search invoice, subscription, notes…" value={search} onChange={e => setSearch(e.target.value)} /></label>
+        {chips.length > 0 && <button type="button" onClick={clearAll} className="text-xs font-semibold text-[#c2410c] hover:underline">Clear all</button>}
       </div>
+      {chips.length > 0 && <div className="-mt-3 flex flex-wrap gap-1.5">{chips.map(([label, clear]) => <span key={label} className="inline-flex items-center gap-1 rounded-full bg-slate-800 py-0.5 pl-2.5 pr-1 text-[11px] text-slate-300">{label}<button type="button" aria-label={`Remove filter ${label}`} onClick={clear} className="rounded-full p-0.5 hover:bg-slate-700"><X className="h-3 w-3" /></button></span>)}</div>}
 
       {/* KPIs for whatever is filtered */}
-      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-800 bg-slate-800 sm:grid-cols-3 lg:grid-cols-6">
-        <Kpi label="Billed" value={billingMoney(totals.billed, 'INR')} hint={`${scopeTitle} · ${totals.bills} bill${totals.bills === 1 ? '' : 's'}`} />
-        <Kpi label="Distributor cost" value={billingMoney(totals.cost, 'INR')} hint={totals.missingCost ? `${totals.missingCost} bill${totals.missingCost === 1 ? '' : 's'} without cost` : undefined} tone={totals.missingCost ? 'text-amber-500' : undefined} />
-        <Kpi label="Credit notes" value={totals.credit ? `− ${billingMoney(totals.credit, 'INR')}` : '—'} tone="text-violet-500" />
-        <Kpi label="Profit" value={billingMoney(totals.profit, 'INR')} tone={totals.profit >= 0 ? 'text-emerald-500' : 'text-rose-500'} hint={totals.billed > 0 ? `${((totals.profit / totals.billed) * 100).toFixed(1)}% margin` : undefined} />
-        <Kpi label="Received" value={billingMoney(totals.received, 'INR')} />
-        <Kpi label="Due" value={billingMoney(totals.due, 'INR')} tone={totals.due > 0.005 ? 'text-amber-500' : 'text-emerald-500'} />
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-800 bg-slate-800 lg:grid-cols-4">
+        <Kpi label="Billed" value={billingMoney(totals.billed, 'INR')} hint={`${totals.bills} bill${totals.bills === 1 ? '' : 's'} · ${scopeTitle}`} />
+        <Kpi label="Net cost" value={billingMoney(totals.cost - totals.credit, 'INR')} hint={totals.missingCost ? `${totals.missingCost} bill${totals.missingCost === 1 ? '' : 's'} without cost` : totals.credit ? `after ${short(totals.credit)} credit notes` : 'Distributor cost'} tone={totals.missingCost ? 'text-amber-500' : undefined} />
+        <Kpi label="Profit" value={billingMoney(totals.profit, 'INR')} tone={totals.profit >= 0 ? 'text-emerald-500' : 'text-rose-500'} hint={totals.billed > 0 ? `${((totals.profit / totals.billed) * 100).toFixed(1)}% margin` : '—'} />
+        <Kpi label="Due" value={billingMoney(totals.due, 'INR')} tone={totals.due > 0.005 ? 'text-amber-500' : 'text-emerald-500'} hint={`${short(totals.received)} received`} />
       </div>
 
-      {/* Chart + top subscriptions */}
-      {byMonth.length > 0 && <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
-        <div className={`${card} p-4`}>
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold text-slate-100">Billed, cost and profit by month</h3><div className="flex flex-wrap gap-3 text-[11px] text-slate-400">{[['Billed', '#ea580c'], ['Net cost', '#94a3b8'], ['Profit', '#10b981'], ['Received', '#6366f1']].map(([k, c]) => <span key={k} className="flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: c }} />{k}</span>)}</div></div>
-          <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={byMonth} margin={{ top: 4, right: 4, bottom: 0, left: 0 }} onClick={s => { const p = s?.activeLabel ?? byMonth[Number(s?.activeTooltipIndex ?? s?.activeIndex)]?.period; if (p) pickMonth(p); }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="period" tickFormatter={billingMonth} tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} minTickGap={8} />
-                <YAxis tickFormatter={v => short(v)} tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} width={56} />
-                <Tooltip content={<ChartTip />} cursor={{ fill: 'rgba(234,88,12,0.06)' }} />
-                <Bar dataKey="billed" fill="#ea580c" radius={[3, 3, 0, 0]} maxBarSize={28} className="cursor-pointer">{byMonth.map(m => <Cell key={m.period} fillOpacity={!month || m.period === month ? 1 : 0.3} />)}</Bar>
-                <Bar dataKey="cost" fill="#94a3b8" radius={[3, 3, 0, 0]} maxBarSize={28} className="cursor-pointer">{byMonth.map(m => <Cell key={m.period} fillOpacity={!month || m.period === month ? 1 : 0.3} />)}</Bar>
-                <Line type="monotone" dataKey="profit" stroke="#10b981" strokeWidth={2} dot={{ r: 2.5 }} />
-                <Line type="monotone" dataKey="received" stroke="#6366f1" strokeWidth={1.5} strokeDasharray="4 3" dot={false} />
-              </ComposedChart>
-            </ResponsiveContainer>
-          </div>
+      {/* Trend chart: click a month to filter to it */}
+      {byMonth.length > 1 && <div className={`${card} px-4 pb-2 pt-3`}>
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold text-slate-100">Monthly trend</h3><div className="flex flex-wrap gap-3 text-[11px] text-slate-400">{[['Billed', '#ea580c'], ['Net cost', '#94a3b8'], ['Profit', '#10b981'], ['Received', '#6366f1']].map(([k, c]) => <span key={k} className="flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: c }} />{k}</span>)}</div></div>
+        <div className="h-48">
+          <ResponsiveContainer width="100%" height="100%">
+            <ComposedChart data={byMonth} margin={{ top: 4, right: 4, bottom: 0, left: 0 }} onClick={s => { const p = s?.activeLabel ?? byMonth[Number(s?.activeTooltipIndex ?? s?.activeIndex)]?.period; if (p) pickMonth(p); }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+              <XAxis dataKey="period" tickFormatter={billingMonth} tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} minTickGap={8} />
+              <YAxis tickFormatter={v => short(v)} tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} width={52} />
+              <Tooltip content={<ChartTip />} cursor={{ fill: 'rgba(234,88,12,0.06)' }} />
+              <Bar dataKey="billed" fill="#ea580c" radius={[3, 3, 0, 0]} maxBarSize={22} className="cursor-pointer">{byMonth.map(m => <Cell key={m.period} fillOpacity={!month || m.period === month ? 1 : 0.3} />)}</Bar>
+              <Bar dataKey="cost" fill="#94a3b8" radius={[3, 3, 0, 0]} maxBarSize={22} className="cursor-pointer">{byMonth.map(m => <Cell key={m.period} fillOpacity={!month || m.period === month ? 1 : 0.3} />)}</Bar>
+              <Line type="monotone" dataKey="profit" stroke="#10b981" strokeWidth={2} dot={{ r: 2 }} />
+              <Line type="monotone" dataKey="received" stroke="#6366f1" strokeWidth={1.5} strokeDasharray="4 3" dot={false} />
+            </ComposedChart>
+          </ResponsiveContainer>
         </div>
-        <div className={`${card} p-4`}>
-          <h3 className="text-sm font-semibold text-slate-100">Top subscriptions</h3><p className="text-xs text-slate-500">By billed amount · {scopeTitle}</p>
-          {!topSubs.length ? <p className="mt-6 text-center text-xs text-slate-500">No bills in this view.</p> : <ul className="mt-3 space-y-3">{topSubs.map(([id, v]) => <li key={id || 'none'}><button type="button" onClick={() => setSub(cur => (cur === id ? '' : id))} className="w-full text-left"><span className="flex items-center justify-between gap-2 text-xs"><span className={`truncate ${sub === id ? 'font-semibold text-[#c2410c]' : 'text-slate-300'}`}>{subNameOf(id) || 'Unknown'}</span><span className="tabular-nums text-slate-400">{short(v)}</span></span><span className="mt-1 block h-1.5 rounded-full bg-slate-800"><span className="block h-1.5 rounded-full bg-[#ea580c]" style={{ width: `${Math.max(4, (v / (topSubs[0][1] || 1)) * 100)}%` }} /></span></button></li>)}</ul>}
-        </div>
-      </div>}
-
-      {/* Month strip (quick month filter) */}
-      {strip.length > 0 && <div className="flex gap-2 overflow-x-auto pb-1" role="listbox" aria-label="Billing month">
-        <button type="button" role="option" aria-selected={!month} onClick={() => setMonth('')} className={`flex w-24 shrink-0 flex-col justify-between rounded-lg border px-3 py-2 text-left text-xs transition ${!month ? 'border-[#fdba74] bg-[#ffedd5] font-semibold text-[#9a3412]' : 'border-slate-800 text-slate-300 hover:border-slate-600'}`}><span>All months</span><span className="mt-1 text-[11px] font-normal tabular-nums">{short(byMonth.reduce((t, m) => t + m.billed, 0))}</span></button>
-        {strip.map(m => {
-          const active = m.period === month;
-          const h = Math.max(4, Math.round((m.billed / maxBilled) * 22));
-          return (
-            <button key={m.period} type="button" role="option" aria-selected={active} onClick={() => pickMonth(m.period)}
-              className={`flex w-24 shrink-0 flex-col items-start rounded-lg border px-3 py-2 text-left transition ${active ? 'border-[#fdba74] bg-[#ffedd5] text-[#9a3412]' : 'border-slate-800 hover:border-slate-600 hover:bg-slate-800/40'}`}>
-              <span className={`text-xs font-semibold ${active ? '' : 'text-slate-200'}`}>{billingMonth(m.period)}</span>
-              <span className="mt-1.5 flex h-[22px] w-full items-end"><span className={`w-full rounded-sm ${active ? 'bg-[#ea580c]' : 'bg-slate-700'}`} style={{ height: h }} /></span>
-              <span className={`mt-1 text-[11px] tabular-nums ${active ? '' : 'text-slate-400'}`}>{short(m.billed)} · {m.bills} bill{m.bills === 1 ? '' : 's'}</span>
-            </button>
-          );
-        })}
       </div>}
 
       {/* Records */}
       <div className={`${card} overflow-hidden`}>
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 px-4 py-3">
-          <h3 className="text-sm font-semibold text-slate-100">{scopeTitle} <span className="font-normal text-slate-500">· {shown.length} record{shown.length === 1 ? '' : 's'}{!month && groups.length > 1 ? ` across ${groups.length} months` : ''}</span></h3>
-          {otherCurrency && <span className="text-[11px] text-amber-600">Some records are not in INR; totals add amounts as entered.</span>}
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 px-4 py-2.5">
+          <h3 className="text-sm font-semibold text-slate-100">{scopeTitle} <span className="font-normal text-slate-500">· {shown.length} record{shown.length === 1 ? '' : 's'}</span></h3>
+          {otherCurrency && <span className="text-[11px] text-amber-600">Some records are not in INR.</span>}
+          <div className="ml-auto inline-flex rounded-md border border-slate-700 p-0.5" role="tablist" aria-label="Record type">{TYPES.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={type === k} onClick={() => setType(k)} className={`rounded px-2.5 py-1 text-xs font-medium ${type === k ? 'bg-[#ffedd5] text-[#9a3412]' : 'text-slate-400 hover:text-slate-200'}`}>{l}</button>)}</div>
         </div>
         {!shown.length ? <p className="px-4 py-10 text-center text-sm text-slate-400">{reviewOnly ? 'Nothing to check.' : 'No records match these filters.'}{chips.length > 0 && <> <button type="button" onClick={clearAll} className="font-semibold text-[#c2410c] hover:underline">Clear filters</button></>}</p> : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[60rem] text-sm">
-              <thead className="bg-slate-950/40 text-left text-[11px] font-medium uppercase tracking-wide text-slate-500"><tr>{['Subscription / item', 'Invoice', 'Billed', 'Distributor', 'Cost', 'Profit', 'Received', 'Status', ''].map(h => <th key={h} className={`px-3 py-2 font-medium ${['Billed', 'Cost', 'Profit', 'Received'].includes(h) ? 'text-right' : ''}`}>{h}</th>)}</tr></thead>
+            <table className="w-full min-w-[50rem] text-sm">
+              <thead className="bg-slate-950/40 text-left text-[11px] font-medium uppercase tracking-wide text-slate-500"><tr>{['Subscription / item', 'Invoice', 'Billed', 'Cost', 'Profit', 'Received', 'Status', ''].map(h => <th key={h} className={`px-3 py-2 font-medium ${['Billed', 'Cost', 'Profit', 'Received'].includes(h) ? 'text-right' : ''}`}>{h}</th>)}</tr></thead>
               {groups.map(g => (
                 <tbody key={g.period}>
                   {(!month || groups.length > 1) && <tr className="border-y border-slate-800 bg-slate-950/50">
                     <td className="px-3 py-2"><button type="button" onClick={() => pickMonth(g.period)} className="text-xs font-semibold text-slate-100 hover:text-[#c2410c]">{billingMonth(g.period)}</button><span className="ml-2 text-[11px] text-slate-500">{g.rows.length} record{g.rows.length === 1 ? '' : 's'}</span></td>
                     <td />
-                    <td className="px-3 py-2 text-right text-xs font-semibold tabular-nums text-slate-200">{billingMoney(g.t.billed, 'INR')}</td><td />
+                    <td className="px-3 py-2 text-right text-xs font-semibold tabular-nums text-slate-200">{billingMoney(g.t.billed, 'INR')}</td>
                     <td className="px-3 py-2 text-right text-xs font-semibold tabular-nums text-slate-200">{billingMoney(g.t.cost - g.t.credit, 'INR')}</td>
                     <td className={`px-3 py-2 text-right text-xs font-semibold tabular-nums ${g.t.profit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{billingMoney(g.t.profit, 'INR')}</td>
                     <td className="px-3 py-2 text-right text-xs tabular-nums text-slate-400">{g.t.received ? billingMoney(g.t.received, 'INR') : '—'}</td><td colSpan={2} />
@@ -332,25 +306,23 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
                     if (r.kind === 'extra') {
                       const x = r.raw;
                       return <tr key={`x-${x.id}`} className="border-b border-slate-800/60">
-                        <td className="max-w-[16rem] px-3 py-2.5"><p className="truncate"><span className="mr-1.5 rounded-full bg-[#ffedd5] px-2 py-0.5 text-[10px] font-semibold text-[#9a3412]">Extra · {x.charge_type}</span><span className="text-slate-300">{x.description}</span></p></td>
-                        <td className="px-3 py-2.5 text-slate-400">{x.invoice_number || '—'}</td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-100">{billingMoney(x.amount, x.currency)}</td>
-                        <td className="px-3 py-2.5 text-slate-300">{x.distributor || '—'}</td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-100">{x.distributor_amount != null ? billingMoney(x.distributor_amount, x.currency) : '—'}</td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums text-emerald-500">{billingMoney(Number(x.amount) - Number(x.distributor_amount || 0), x.currency)}</td>
-                        <td className="px-3 py-2.5 text-right text-slate-600">—</td><td className="px-3 py-2.5"><span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600">Recorded</span></td><td />
+                        <td className="max-w-[16rem] px-3 py-2"><p className="truncate"><span className="mr-1.5 rounded-full bg-[#ffedd5] px-2 py-0.5 text-[10px] font-semibold text-[#9a3412]">Extra · {x.charge_type}</span><span className="text-slate-300">{x.description}</span></p>{x.distributor && <p className="truncate text-[11px] text-slate-500">{x.distributor}</p>}</td>
+                        <td className="px-3 py-2 text-slate-400">{x.invoice_number || '—'}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(x.amount, x.currency)}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{x.distributor_amount != null ? billingMoney(x.distributor_amount, x.currency) : '—'}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums text-emerald-500">{billingMoney(Number(x.amount) - Number(x.distributor_amount || 0), x.currency)}</td>
+                        <td className="px-3 py-2 text-right text-slate-600">—</td><td className="px-3 py-2"><span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600">Recorded</span></td><td />
                       </tr>;
                     }
                     if (r.kind === 'cn') {
                       const c = r.raw;
                       return <tr key={`cn-${c.id}`} className="border-b border-slate-800/60 bg-violet-500/5">
-                        <td className="max-w-[16rem] px-3 py-2.5"><p className="truncate"><span className="mr-1.5 rounded-full bg-violet-600 px-2 py-0.5 text-[10px] font-semibold text-white">CN</span><span className="text-slate-300">{c.reason}{c.workload_id ? ` · ${subNameOf(c.workload_id)}` : ''}</span></p></td>
-                        <td className="px-3 py-2.5 text-slate-400">{c.cn_number || '—'}</td>
-                        <td className="px-3 py-2.5 text-right text-slate-600">—</td>
-                        <td className="px-3 py-2.5 text-slate-300">{c.distributor || '—'}</td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-violet-500">− {billingMoney(c.amount, c.currency)}</td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums text-emerald-500">+ {billingMoney(c.amount, c.currency)}</td>
-                        <td className="px-3 py-2.5 text-right text-slate-600">—</td><td className="px-3 py-2.5"><span className="rounded-full bg-violet-500/10 px-2 py-0.5 text-[11px] font-medium text-violet-500">Credit</span></td><td />
+                        <td className="max-w-[16rem] px-3 py-2"><p className="truncate"><span className="mr-1.5 rounded-full bg-violet-600 px-2 py-0.5 text-[10px] font-semibold text-white">CN</span><span className="text-slate-300">{c.reason}{c.workload_id ? ` · ${subNameOf(c.workload_id)}` : ''}</span></p>{c.distributor && <p className="truncate text-[11px] text-slate-500">{c.distributor}</p>}</td>
+                        <td className="px-3 py-2 text-slate-400">{c.cn_number || '—'}</td>
+                        <td className="px-3 py-2 text-right text-slate-600">—</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-violet-500">− {billingMoney(c.amount, c.currency)}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums text-emerald-500">+ {billingMoney(c.amount, c.currency)}</td>
+                        <td className="px-3 py-2 text-right text-slate-600">—</td><td className="px-3 py-2"><span className="rounded-full bg-violet-500/10 px-2 py-0.5 text-[11px] font-medium text-violet-500">Credit</span></td><td />
                       </tr>;
                     }
                     const row = r.raw;
@@ -359,35 +331,34 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
                     const many = billsBySubMonth[`${row.period}:${row.workload_id}`];
                     return (
                       <tr key={row.id} onClick={() => setDetail(row)} className={`cursor-pointer border-b border-slate-800/60 hover:bg-slate-800/40 ${r.archived ? 'opacity-50' : ''}`}>
-                        <td className="max-w-[16rem] px-3 py-2.5"><p className="truncate font-medium text-slate-100">{row.workload}{many > 1 && <span className="ml-1.5 rounded bg-slate-800 px-1.5 text-[10px] font-medium text-slate-400">{many} bills</span>}</p><p className="truncate text-[11px] text-slate-500">{row.billing_type || 'Azure usage'}{row.notes ? ' · ' : ''}{row.notes && <StickyNote className="inline h-3 w-3 text-amber-500" />}</p></td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-slate-400">{row.invoice_number || '—'}</td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-100">{billingMoney(row.customer_amount, row.currency)}</td>
-                        <td className="max-w-[9rem] truncate px-3 py-2.5 text-slate-300">{row.distributor || '—'}</td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-100">{billingMoney(row.distributor_amount, row.currency)}</td>
-                        <td className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${p == null ? 'text-slate-500' : p >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{p == null ? '—' : billingMoney(p, row.currency)}</td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{row.received_amount != null ? <><span className="text-slate-100">{billingMoney(row.received_amount, row.currency)}</span>{due > 0.005 && <span className="block text-[11px] text-amber-500">due {billingMoney(due, row.currency)}</span>}</> : <span className="text-slate-600">—</span>}</td>
-                        <td className="px-3 py-2.5"><span className="flex flex-wrap gap-1">{r.archived ? <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400">Archived</span> : r.review ? <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600">To check</span> : r.pay ? <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${PAY[r.pay][1]}`}>{PAY[r.pay][0]}</span> : <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600">Recorded</span>}</span></td>
+                        <td className="max-w-[16rem] px-3 py-2"><p className="truncate font-medium text-slate-100">{row.workload}{many > 1 && <span className="ml-1.5 rounded bg-slate-800 px-1.5 text-[10px] font-medium text-slate-400">{many} bills</span>}</p><p className="truncate text-[11px] text-slate-500">{row.billing_type || 'Azure usage'}{row.distributor ? ` · ${row.distributor}` : ''}{row.notes ? ' · ' : ''}{row.notes && <StickyNote className="inline h-3 w-3 text-amber-500" />}</p></td>
+                        <td className="whitespace-nowrap px-3 py-2 text-slate-400">{row.invoice_number || '—'}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(row.customer_amount, row.currency)}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(row.distributor_amount, row.currency)}</td>
+                        <td className={`whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums ${p == null ? 'text-slate-500' : p >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{p == null ? '—' : billingMoney(p, row.currency)}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{row.received_amount != null ? <><span className="text-slate-100">{billingMoney(row.received_amount, row.currency)}</span>{due > 0.005 && <span className="block text-[11px] text-amber-500">due {billingMoney(due, row.currency)}</span>}</> : <span className="text-slate-600">—</span>}</td>
+                        <td className="px-3 py-2"><span className="flex flex-wrap gap-1">{r.archived ? <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400">Archived</span> : r.review ? <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600">To check</span> : r.pay ? <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${PAY[r.pay][1]}`}>{PAY[r.pay][0]}</span> : <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600">Recorded</span>}</span></td>
                         <td className="whitespace-nowrap px-2 py-2.5 text-right">{canEdit && !r.archived && <button type="button" aria-label="Edit bill" title="Edit" onClick={ev => { ev.stopPropagation(); setEditing({ kind: 'entry', workload: row.workload_id, row, subName: row.workload }); }} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"><Pencil className="h-3.5 w-3.5" /></button>}</td>
                       </tr>
                     );
                   })}
                 </tbody>
               ))}
-              {groups.length > 1 && <tfoot><tr className="border-t-2 border-slate-700 bg-slate-950/60 text-xs font-semibold"><td className="px-3 py-2.5 text-slate-100">Total · {scopeTitle}</td><td /><td className="px-3 py-2.5 text-right tabular-nums text-slate-100">{billingMoney(totals.billed, 'INR')}</td><td /><td className="px-3 py-2.5 text-right tabular-nums text-slate-100">{billingMoney(totals.cost - totals.credit, 'INR')}</td><td className={`px-3 py-2.5 text-right tabular-nums ${totals.profit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{billingMoney(totals.profit, 'INR')}</td><td className="px-3 py-2.5 text-right tabular-nums text-slate-300">{billingMoney(totals.received, 'INR')}</td><td colSpan={2} /></tr></tfoot>}
+              {groups.length > 1 && <tfoot><tr className="border-t-2 border-slate-700 bg-slate-950/60 text-xs font-semibold"><td className="px-3 py-2 text-slate-100">Total · {scopeTitle}</td><td /><td className="px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(totals.billed, 'INR')}</td><td className="px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(totals.cost - totals.credit, 'INR')}</td><td className={`px-3 py-2 text-right tabular-nums ${totals.profit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{billingMoney(totals.profit, 'INR')}</td><td className="px-3 py-2 text-right tabular-nums text-slate-300">{billingMoney(totals.received, 'INR')}</td><td colSpan={2} /></tr></tfoot>}
             </table>
           </div>
         )}
-        <p className="flex items-start gap-1.5 border-t border-slate-800 px-4 py-2.5 text-xs text-slate-500"><Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />Totals leave out archived bills and bills marked “To check”. A bill with no distributor cost counts as zero cost; the Distributor cost card shows how many are missing.</p>
+        <p className="flex items-center gap-1.5 border-t border-slate-800 px-4 py-2 text-[11px] text-slate-500"><Info className="h-3 w-3 shrink-0" />Totals skip archived bills and bills marked “To check”.</p>
       </div>
 
       {/* Subscriptions */}
-      <div className={`${card} overflow-hidden`}>
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
-          <div><h3 className="text-sm font-semibold text-slate-100">Subscriptions & services <span className="font-normal text-slate-500">· {workloads.length}</span></h3><p className="text-xs text-slate-500">Billing records for this customer — not a count of Azure subscription IDs.</p></div>
-          {canEdit && <button type="button" className={ghost} onClick={() => setEditing({ kind: 'workload', row: {} })}><Plus className="h-4 w-4" />Add subscription</button>}
-        </div>
-        {!workloads.length ? <p className="px-4 py-8 text-center text-sm text-slate-400">No subscriptions yet. Add one, or import your billing spreadsheet.</p> : (
-          <ul className="divide-y divide-slate-800">
+      <details className={`${card} group overflow-hidden`}>
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3">
+          <span className="flex items-center gap-2 text-sm font-semibold text-slate-100"><Layers className="h-4 w-4 text-slate-500" />Subscriptions <span className="font-normal text-slate-500">· {workloads.length}</span></span>
+          <span className="flex items-center gap-2">{canEdit && <button type="button" className={`${ghost} h-8 text-xs`} onClick={e => { e.preventDefault(); setEditing({ kind: 'workload', row: {} }); }}><Plus className="h-3.5 w-3.5" />Add</button>}<ChevronDown className="h-4 w-4 text-slate-500 transition group-open:rotate-180" /></span>
+        </summary>
+        {!workloads.length ? <p className="border-t border-slate-800 px-4 py-8 text-center text-sm text-slate-400">No subscriptions yet. Add one, or import your billing spreadsheet.</p> : (
+          <ul className="divide-y divide-slate-800 border-t border-slate-800">
             {workloads.map(w => {
               const bills = data.entries.filter(e => e.workload_id === w.id && !e.archived);
               const last = bills.map(b => b.period).sort().pop();
@@ -405,7 +376,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
             })}
           </ul>
         )}
-      </div>
+      </details>
 
       {detail && <Modal title={detail.workload} subtitle={`${billingMonth(detail.period)} · ${detail.invoice_number || 'No invoice number'}`} icon={FileSpreadsheet} onClose={() => setDetail(null)}
         footer={<div className="flex flex-wrap justify-between gap-2">

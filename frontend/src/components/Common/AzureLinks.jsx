@@ -87,6 +87,20 @@ export default function AzureLinks({ canEdit }) {
 }
 
 /** Small panel on a customer page: which Azure subscriptions are linked to this customer. */
+/* Small inline chip for the customer header: how many Azure subscriptions are
+   linked, with their names on hover. */
+export function CustomerAzureChip({ customerId }) {
+  const [items, setItems] = useState(null);
+  useEffect(() => {
+    let live = true;
+    api.listCustomerAzureLinks(customerId).then(d => { if (live) setItems(d.items || []); }).catch(() => { if (live) setItems([]); });
+    return () => { live = false; };
+  }, [customerId]);
+  if (items == null) return null;
+  const names = items.map(l => `${l.azure_name || 'Unnamed subscription'}${l.workload ? ` → ${l.workload}` : ''}`).join('\n');
+  return <a href="/azure-billing/mapping" title={names || 'No Azure subscription linked yet'} className={`inline-flex items-center gap-1 hover:text-[#ea580c] ${items.length ? '' : 'text-amber-600'}`}><Link2 size={12} />{items.length ? `${items.length} Azure subscription${items.length === 1 ? '' : 's'} linked` : 'Link Azure subscription'}</a>;
+}
+
 export function CustomerAzureLinks({ customerId }) {
   const [items, setItems] = useState(null);
   useEffect(() => {
