@@ -27,6 +27,7 @@ class FakeFS:
 
 @pytest.fixture
 def fake(monkeypatch):
+    monkeypatch.setattr(crm.settings, 'FRESHSALES_VAULT_URL', '')
     monkeypatch.setattr(crm.settings, 'FRESHSALES_API_KEY', 'test')
     monkeypatch.setattr(crm, 'Freshsales', FakeFS)
     crm._cache.clear()
@@ -78,6 +79,7 @@ async def test_link_all_only_links_clear_matches(db, fake):  # noqa: F811
 
 @pytest.mark.asyncio
 async def test_unresolved_key_vault_reference_is_never_sent(db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(crm.settings, 'FRESHSALES_VAULT_URL', '')
     monkeypatch.setattr(crm.settings, 'FRESHSALES_API_KEY', '@Microsoft.KeyVault(VaultName=v;SecretName=freshsales-api-key)')
     monkeypatch.setattr(crm.settings, 'FRESHDESK_API_KEY', '@Microsoft.KeyVault(VaultName=v;SecretName=freshdesk-api-key)')
     assert not crm.fs_configured() and not crm.fd_configured()
@@ -87,3 +89,32 @@ async def test_unresolved_key_vault_reference_is_never_sent(db, monkeypatch):  #
     assert (await crm.tickets(['acme.in'], []))[1].startswith('The app cannot read the Freshdesk')
     monkeypatch.setattr(crm.settings, 'FRESHSALES_API_KEY', '  abc123  \n')
     assert crm.key(crm.settings.FRESHSALES_API_KEY) == 'abc123'
+
+
+@pytest.mark.asyncio
+async def test_keys_come_from_key_vault_and_denial_is_explained(monkeypatch):
+    from services import crm_vault
+    monkeypatch.setattr(crm.settings, 'FRESHSALES_VAULT_URL', 'https://ddprproof-65dgxisaj46js.vault.azure.net/')
+    monkeypatch.setattr(crm.settings, 'FRESHSALES_API_KEY', '')
+    monkeypatch.setattr(crm.settings, 'FRESHDESK_API_KEY', '')
+    asked = []
+
+    async def token():
+        return 'kv-token'
+
+    async def secret(client, base, tok, name):
+        asked.append((base, tok, name))
+        if name == 'freshdesk-api-key':
+            raise PermissionError('The app is not allowed to read the "freshdesk-api-key" secret.')
+        return 'fs-from-vault'
+    monkeypatch.setattr(crm_vault, '_token', token)
+    monkeypatch.setattr(crm_vault, '_secret', secret)
+    crm_vault._state.update(at=0.0, keys={}, error='')
+    await crm.ensure()
+    assert crm.fs_configured() and crm.fs_key() == 'fs-from-vault' and not crm.fd_configured()
+    assert asked[0][:2] == ('https://ddprproof-65dgxisaj46js.vault.azure.net', 'kv-token')
+    assert 'freshdesk-api-key' in crm.missing_message('Freshdesk')
+    monkeypatch.setattr(crm.settings, 'FRESHSALES_VAULT_URL', 'https://evil.example.com/')
+    assert crm_vault.vault_url() == ''
+    crm_vault._state.update(at=0.0, keys={}, error='')
+    crm._vault_keys.clear()

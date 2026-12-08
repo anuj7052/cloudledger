@@ -40,16 +40,18 @@ async def fill(db, owner, user, customer, data, fields, only_empty):
 
 @router.get('/crm/status')
 async def status(user=Depends(get_current_user)):
+    await crm.ensure()
     return {'freshsales': crm.fs_configured(), 'freshdesk': crm.fd_configured(),
-            'vault_pending': crm.vault_pending(crm.settings.FRESHSALES_API_KEY) or crm.vault_pending(crm.settings.FRESHDESK_API_KEY)}
+            'message': '' if crm.fs_configured() else crm.missing_message('Freshsales'), 'vault': bool(crm.crm_vault.vault_url())}
 
 
 @router.get('/customers/{customer_id}/crm')
 async def customer_crm(customer_id: str, refresh: bool = False, user=Depends(get_current_user), db=Depends(get_db)):
     owner = user['account_id']
     customer = await ledger.get_entity(db, owner, 'customer', customer_id)
+    await crm.ensure()
     if not crm.fs_configured():
-        return {'configured': False, 'message': crm.VAULT_DENIED.format(name='Freshsales (freshsales-api-key)') if crm.vault_pending(crm.settings.FRESHSALES_API_KEY) else 'Freshsales is not connected.'}
+        return {'configured': False, 'message': crm.missing_message('Freshsales')}
     if not customer.get('crm_account_id'):
         fs = crm.Freshsales()
         try:
@@ -64,6 +66,7 @@ async def customer_crm(customer_id: str, refresh: bool = False, user=Depends(get
 
 @router.get('/crm/search')
 async def search(q: str, user=Depends(require_workspace_admin)):
+    await crm.ensure()
     fs = crm.Freshsales()
     try:
         return {'items': await fs.search_accounts(q[:100])}
@@ -122,6 +125,7 @@ async def link_all(user=Depends(require_workspace_admin), db=Depends(get_db)):
     async with db.execute("SELECT * FROM billing_customers WHERE owner_id=? AND crm_account_id='' ORDER BY name", (owner,)) as cursor:
         todo = [dict(r) for r in await cursor.fetchall()]
     linked, unsure = [], []
+    await crm.ensure()
     fs = crm.Freshsales()
     try:
         for customer in todo[:40]:

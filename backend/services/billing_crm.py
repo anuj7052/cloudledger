@@ -19,6 +19,7 @@ import httpx
 from fastapi import HTTPException
 
 from core.config import settings
+from services import crm_vault
 from services.billing_mail import NOISE, PUBLIC_MAIL
 
 CACHE_SECONDS = 600
@@ -41,12 +42,38 @@ def vault_pending(value):
     return (value or '').strip().startswith('@Microsoft.KeyVault')
 
 
+def fs_key():
+    return _vault_keys.get('freshsales') or key(settings.FRESHSALES_API_KEY)
+
+
+def fd_key():
+    return _vault_keys.get('freshdesk') or key(settings.FRESHDESK_API_KEY)
+
+
+_vault_keys = {}
+
+
+async def ensure():
+    """Load the keys from Key Vault (FRESHSALES_VAULT_URL) when configured; cached hourly."""
+    global _vault_keys
+    _vault_keys = await crm_vault.load()
+
+
+def missing_message(label):
+    if crm_vault.vault_url() and crm_vault.error():
+        return crm_vault.error()
+    name = 'freshsales-api-key' if label == 'Freshsales' else 'freshdesk-api-key'
+    if vault_pending(settings.FRESHSALES_API_KEY if label == 'Freshsales' else settings.FRESHDESK_API_KEY):
+        return VAULT_DENIED.format(name=f'{label} ({name})')
+    return f'{label} is not connected. Set FRESHSALES_VAULT_URL (Key Vault) in the app settings.'
+
+
 def fs_configured():
-    return bool(settings.FRESHSALES_DOMAIN and key(settings.FRESHSALES_API_KEY))
+    return bool(settings.FRESHSALES_DOMAIN and fs_key())
 
 
 def fd_configured():
-    return bool(settings.FRESHDESK_DOMAIN and key(settings.FRESHDESK_API_KEY))
+    return bool(settings.FRESHDESK_DOMAIN and fd_key())
 
 
 def _host(domain):
@@ -68,12 +95,10 @@ def domain_of(text):
 
 class Freshsales:
     def __init__(self):
-        if vault_pending(settings.FRESHSALES_API_KEY):
-            raise HTTPException(503, VAULT_DENIED.format(name='Freshsales (freshsales-api-key)'))
         if not fs_configured():
-            raise HTTPException(503, 'Freshsales is not connected. Add FRESHSALES_API_KEY (a Key Vault reference) in the app settings.')
+            raise HTTPException(503, missing_message('Freshsales'))
         self.base = f'{_host(settings.FRESHSALES_DOMAIN)}/api'
-        self.client = httpx.AsyncClient(timeout=30, headers={'Authorization': f'Token token={key(settings.FRESHSALES_API_KEY)}', 'Content-Type': 'application/json'})
+        self.client = httpx.AsyncClient(timeout=30, headers={'Authorization': f'Token token={fs_key()}', 'Content-Type': 'application/json'})
 
     async def close(self):
         await self.client.aclose()
@@ -162,11 +187,10 @@ class Freshsales:
 
 async def tickets(domains, emails):
     """Freshdesk tickets for the account's domains (company) or contact emails. Returns (tickets, error)."""
-    if vault_pending(settings.FRESHDESK_API_KEY):
-        return [], VAULT_DENIED.format(name='Freshdesk (freshdesk-api-key)')
+    await ensure()
     if not fd_configured():
-        return [], 'Freshdesk is not connected.'
-    token = base64.b64encode(f'{key(settings.FRESHDESK_API_KEY)}:X'.encode()).decode()
+        return [], missing_message('Freshdesk')
+    token = base64.b64encode(f'{fd_key()}:X'.encode()).decode()
     base = f'{_host(settings.FRESHDESK_DOMAIN)}/api/v2'
     out, seen = [], set()
     async with httpx.AsyncClient(timeout=30, headers={'Authorization': f'Basic {token}'}) as client:
@@ -197,7 +221,7 @@ async def tickets(domains, emails):
                                 'requester': ((t.get('requester') or {}).get('name') or (t.get('requester') or {}).get('email') or ''),
                                 'url': f"{_host(settings.FRESHDESK_DOMAIN)}/a/tickets/{t['id']}"})
         except PermissionError:
-            return [], 'Freshdesk refused the API key (access denied). Save a valid key in the freshdesk-api-key secret to see tickets.'
+            return [], 'Freshdesk refused the API key (access denied). Save a valid key in the freshdesk-api-key secret in Key Vault to see tickets.'
         except (httpx.HTTPError, ValueError):
             return [], 'Freshdesk could not be reached.'
     out.sort(key=lambda t: t['created_at'], reverse=True)
@@ -239,6 +263,7 @@ async def profile(customer, refresh=False):
     account_id = customer.get('crm_account_id') or ''
     if not account_id:
         return None
+    await ensure()
     hit = _cache.get(account_id)
     if hit and not refresh and time.monotonic() - hit[0] < CACHE_SECONDS:
         return hit[1]

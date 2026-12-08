@@ -115,6 +115,12 @@ class Settings(BaseSettings):
     FRESHSALES_API_KEY: str = ""
     FRESHDESK_DOMAIN: str = "foetronsupport.freshdesk.com"
     FRESHDESK_API_KEY: str = ""
+    # Preferred: read both keys from Key Vault at runtime (managed identity in
+    # Azure, az CLI locally), like Customer360 Hub and foetroncrm-sync.
+    FRESHSALES_VAULT_URL: str = ""
+    FRESHSALES_SECRET_NAME: str = "freshsales-api-key"
+    FRESHDESK_SECRET_NAME: str = "freshdesk-api-key"
+    KEYVAULT_TENANT_ID: str = ""
 
     @property
     def cors_origins_list(self) -> List[str]:
