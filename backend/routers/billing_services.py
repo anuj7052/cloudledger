@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from auth.dependencies import get_current_user, require_workspace_admin
 from core.db import get_db
-from services import billing_blob as blob, billing_ledger as ledger, billing_po, billing_po_source
+from services import billing_blob as blob, billing_ledger as ledger, billing_mail, billing_po, billing_po_source
 from services.billing_links import remove_service_notes, sync_service_notes
 
 router = APIRouter(prefix='/api/billing', tags=['Azure Billing services'])
@@ -40,6 +40,11 @@ class ServiceInput(BaseModel):
     currency: str = Field(default='INR', pattern=r'^[A-Z]{3}$')
     status: Literal['planned', 'active', 'stopped'] = 'active'
     description: str = Field(default='', max_length=4000)
+
+
+class MailAttachInput(BaseModel):
+    message_id: str = Field(min_length=10, max_length=400)
+    kind: Literal[FILE_KINDS] = 'approval'
 
 
 class NoteInput(BaseModel):
@@ -141,24 +146,29 @@ async def delete_service(service_id: str, user=Depends(require_workspace_admin),
     return {'deleted': True}
 
 
-@router.post('/services/{service_id}/files', status_code=201)
-async def upload_service_file(service_id: str, kind: Literal[FILE_KINDS] = Form('proof'), file: UploadFile = File(...), user=Depends(require_workspace_admin), db=Depends(get_db)):
-    owner = user['account_id']
-    service = await service_for(db, owner, service_id)
-    filename = (file.filename or 'document').replace('\\', '/').rsplit('/', 1)[-1][:180]
+async def store_service_file(db, owner, user, service, kind, filename, content):
+    """Save one document against a PO / service: storage, row and audit."""
+    filename = (filename or 'document').replace('\\', '/').rsplit('/', 1)[-1][:180]
     extension = Path(filename).suffix.lower()
     if extension not in ALLOWED:
         raise HTTPException(422, 'Upload a PDF, image, Office document, CSV, email or text file.')
-    content = await file.read(MAX_FILE + 1)
     if not content or len(content) > MAX_FILE:
         raise HTTPException(413, 'Upload a non-empty file up to 15 MB.')
     key = str(uuid.uuid4())
     digest = hashlib.sha256(content).hexdigest()[:16]
-    saved = await blob.upload(owner, service['customer_id'], 'services', f'service-{service_id}', f'{key}-{digest}{extension}', content)
-    await db.execute('INSERT INTO billing_service_files(id,owner_id,customer_id,service_id,kind,filename,item_id,size,uploaded_by) VALUES(?,?,?,?,?,?,?,?,?)', (key, owner, service['customer_id'], service_id, kind, filename, saved['id'], len(content), user['user_id']))
-    await ledger.audit(db, owner, user['user_id'], 'service_file', key, 'create', {}, {'service_id': service_id, 'kind': kind, 'filename': filename})
+    saved = await blob.upload(owner, service['customer_id'], 'services', f"service-{service['id']}", f'{key}-{digest}{extension}', content)
+    await db.execute('INSERT INTO billing_service_files(id,owner_id,customer_id,service_id,kind,filename,item_id,size,uploaded_by) VALUES(?,?,?,?,?,?,?,?,?)', (key, owner, service['customer_id'], service['id'], kind, filename, saved['id'], len(content), user['user_id']))
+    await ledger.audit(db, owner, user['user_id'], 'service_file', key, 'create', {}, {'service_id': service['id'], 'kind': kind, 'filename': filename})
     await db.commit()
     return await one(db, 'SELECT id,service_id,kind,filename,size,uploaded_by,created_at FROM billing_service_files WHERE id=?', (key,))
+
+
+@router.post('/services/{service_id}/files', status_code=201)
+async def upload_service_file(service_id: str, kind: Literal[FILE_KINDS] = Form('proof'), file: UploadFile = File(...), user=Depends(require_workspace_admin), db=Depends(get_db)):
+    owner = user['account_id']
+    service = await service_for(db, owner, service_id)
+    content = await file.read(MAX_FILE + 1)
+    return await store_service_file(db, owner, user, service, kind, file.filename, content)
 
 
 @router.post('/customers/{customer_id}/po-extract')
@@ -197,6 +207,30 @@ async def po_source_content(drive_id: str, item_id: str, user=Depends(require_wo
         raise HTTPException(403, 'Connect Microsoft file access to open the SharePoint PO library.')
     name, content = await billing_po_source.download(graph_token, drive_id, item_id)
     return Response(content, media_type='application/octet-stream', headers={'Content-Disposition': f"attachment; filename*=UTF-8''{quote(name, safe='')}", 'Cache-Control': 'no-store'})
+
+
+@router.get('/customers/{customer_id}/mail-insights')
+async def mail_insights(customer_id: str, months: int = 18, user=Depends(require_workspace_admin), db=Depends(get_db), mail_token: str = Header(default='', alias='X-Billing-Mail-Token')):
+    """Related Outlook mail and suggested notes. Reads the caller's own mailbox only."""
+    from datetime import date as _date
+    owner = user['account_id']
+    customer = await ledger.get_entity(db, owner, 'customer', customer_id)
+    async with db.execute('SELECT po_number,boq_ref FROM billing_services WHERE owner_id=? AND customer_id=?', (owner, customer_id)) as cursor:
+        services = [dict(r) for r in await cursor.fetchall()]
+    data = await ledger.customer_ledger(db, owner, customer_id)
+    today = _date.today()
+    back = max(1, min(int(months), 36))
+    y, m = divmod(today.year * 12 + today.month - 1 - back, 12)
+    since = f'{y:04d}-{m + 1:02d}-01'
+    return await billing_mail.insights(mail_token, dict(customer), services, data['entries'], since)
+
+
+@router.post('/services/{service_id}/mail-attach', status_code=201)
+async def attach_mail(service_id: str, body: MailAttachInput, user=Depends(require_workspace_admin), db=Depends(get_db), mail_token: str = Header(default='', alias='X-Billing-Mail-Token')):
+    owner = user['account_id']
+    service = await service_for(db, owner, service_id)
+    name, content = await billing_mail.message_file(mail_token, body.message_id)
+    return await store_service_file(db, owner, user, service, body.kind, name, content[:MAX_FILE + 1])
 
 
 @router.get('/service-files/{file_id}/download')

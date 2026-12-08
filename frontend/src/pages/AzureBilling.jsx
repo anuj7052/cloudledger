@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowUpRight, Building2, CalendarRange, FileText, Link2, CheckCircle2, Download, Eye, Layers, Upload, Settings } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Building2, CalendarRange, FileText, Link2, CheckCircle2, Download, Eye, Layers, Mail, Upload, Settings } from 'lucide-react';
 import Modal from '../components/Common/Modal';
 import * as api from '../api/client';
 import { errorMessage } from '../utils/apiError';
 import { billingMoney, billingMonth, documentStatus } from '../utils/billingPresentation';
 import BillingLedger, { LedgerImport } from '../components/Common/BillingLedger';
 import BillingServices from '../components/Common/BillingServices';
+import CustomerMail from '../components/Common/CustomerMail';
 import AzureLinks, { CustomerAzureChip } from '../components/Common/AzureLinks';
 import { CustomerDirectory, CustomerHeader, ProfileTabs } from '../components/billing-ui/crm';
 import { BillingPage, BillingNotice, BillingEmpty, BillingSettingsTabs, billingInput as input, billingButton as primary, billingSecondary as secondary, billingPanel as panel } from '../components/billing-ui/workspace';
@@ -95,7 +96,7 @@ function FileScanIcon() { return <Upload className="mb-4 text-blue-400" size={24
 
 function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
   const [params, setParams] = useSearchParams();
-  const view = ['monthly', 'services', 'bills', 'details'].includes(params.get('view')) ? params.get('view') : 'monthly';
+  const view = ['monthly', 'services', 'bills', 'mail', 'details'].includes(params.get('view')) ? params.get('view') : 'monthly';
   const setView = next => setParams(previous => { const p = new URLSearchParams(previous); p.set('view', next); p.delete('review'); return p; });
   const [data, setData] = useState(null);
   const [revision, setRevision] = useState(0);
@@ -126,7 +127,8 @@ function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
     ]} />
     {!!customer.archived && <BillingNotice>This customer is archived. Restore it in Customer details to make changes.</BillingNotice>}
     {error && <BillingNotice error>{error}</BillingNotice>}{message && <BillingNotice>{message}</BillingNotice>}
-    <ProfileTabs value={view} onChange={setView} items={[['monthly', 'Monthly billing', CalendarRange], ['services', 'Services & POs', Layers], ['bills', 'Bills & uploads', FileText, pending], ['details', 'Customer details', Building2]]} />
+    <ProfileTabs value={view} onChange={setView} items={[['monthly', 'Monthly billing', CalendarRange], ['services', 'Services & POs', Layers], ['bills', 'Bills & uploads', FileText, pending], ['mail', 'Mail', Mail], ['details', 'Customer details', Building2]]} />
+    {view === 'mail' && <CustomerMail customerId={customer.id} canEdit={canEdit} />}
     {view === 'monthly' && <BillingLedger customerId={customer.id} canEdit={canEdit} initialReview={params.get('review') === '1'} initialMonth={params.get('month') || ''} />}
     {view === 'services' && <BillingServices customerId={customer.id} customerName={customer.name} canEdit={canEdit} />}
     {view === 'details' && <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">

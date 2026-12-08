@@ -65,9 +65,9 @@ function PoReader({ file, scan, onPick, onRemove }) {
 /* Company PO library in SharePoint: search (starting with the customer's name)
    or browse folders, pick a file, and it goes through the same read-and-fill
    flow as "Upload PO". The file is copied into app storage when the PO is saved. */
-function SharePointPicker({ customerName, onPick, onClose }) {
+function SharePointPicker({ customerName, onPick, onClose, kindLabel = 'PO' }) {
   const firstWord = (customerName || '').replace(/\b(pvt|private|ltd|limited|llp|inc|technologies|solutions|services)\b\.?/gi, '').trim().split(/\s+/).slice(0, 2).join(' ');
-  const [query, setQuery] = useState(firstWord ? `${firstWord} PO` : 'PO');
+  const [query, setQuery] = useState(firstWord ? `${firstWord} ${kindLabel}` : kindLabel);
   const [trail, setTrail] = useState([]); // [{id, name}] when browsing folders
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
@@ -89,7 +89,7 @@ function SharePointPicker({ customerName, onPick, onClose }) {
   };
   const when = d => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
   return (
-    <Modal title="Pick a PO from SharePoint" subtitle={data?.site || 'Company PO library'} icon={CloudDownload} onClose={onClose} busy={!!taking}>
+    <Modal title={`Pick a ${kindLabel} from SharePoint`} subtitle={data?.site || 'Company PO library'} icon={CloudDownload} onClose={onClose} busy={!!taking}>
       <form className="flex gap-2" onSubmit={e => { e.preventDefault(); setTrail([]); load(query.trim()); }}>
         <label className="relative flex-1"><Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" /><input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder="Search PO number, customer, file name…" aria-label="Search SharePoint" className="h-9 w-full rounded-lg border border-slate-700 bg-slate-950 pl-8 pr-2 text-sm text-slate-100 outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]" /></label>
         <button className={primary} disabled={loading}>Search</button>
@@ -111,7 +111,7 @@ function SharePointPicker({ customerName, onPick, onClose }) {
               {!item.folder && item.supported && <button type="button" disabled={!!taking} onClick={() => take(item)} className={`${ghost} h-8 py-0 text-xs`}>{taking === item.id ? <Loader2 size={13} className="animate-spin" /> : <ScanText size={13} />}Use</button>}
             </li>))}</ul>}
       </div>
-      <p className="mt-2 text-[11px] text-slate-500">Opened with your own Microsoft sign-in. The PO is read automatically and copied into this customer's files when you save.</p>
+      <p className="mt-2 text-[11px] text-slate-500">Opened with your own Microsoft sign-in. {kindLabel === 'PO' ? 'The PO is read automatically and copied into this customer\'s files when you save.' : `The file is copied into this PO's documents as ${kindLabel}.`}</p>
     </Modal>
   );
 }
@@ -162,7 +162,8 @@ function ServiceForm({ initial, customerId, subscriptions, onSave, onCancel, bus
   );
 }
 
-function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted }) {
+function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted, customerName = '', poSource = false }) {
+  const [fromSp, setFromSp] = useState(false);
   const [kind, setKind] = useState('po');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -200,7 +201,8 @@ function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted }
       <div className="mt-5 grid gap-5 lg:grid-cols-2">
         <section>
           <h4 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500"><Paperclip size={13} />Documents & proof</h4>
-          {canEdit && <div className="mt-2 flex flex-wrap items-center gap-2"><select aria-label="Document type" value={kind} onChange={e => setKind(e.target.value)} className="h-9 rounded-lg border border-slate-700 bg-slate-950 px-2 text-sm text-slate-200">{Object.entries(KINDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select><input ref={fileRef} type="file" multiple className="hidden" onChange={e => e.target.files?.length && upload([...e.target.files])} /><button type="button" className={ghost} disabled={busy} onClick={() => fileRef.current?.click()}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}Upload</button></div>}
+          {canEdit && <div className="mt-2 flex flex-wrap items-center gap-2"><select aria-label="Document type" value={kind} onChange={e => setKind(e.target.value)} className="h-9 rounded-lg border border-slate-700 bg-slate-950 px-2 text-sm text-slate-200">{Object.entries(KINDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select><input ref={fileRef} type="file" multiple className="hidden" onChange={e => e.target.files?.length && upload([...e.target.files])} /><button type="button" className={ghost} disabled={busy} onClick={() => fileRef.current?.click()}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}Upload</button>{poSource && <button type="button" className={ghost} disabled={busy} onClick={() => setFromSp(true)}><CloudDownload size={14} />From SharePoint</button>}</div>}
+          {fromSp && <SharePointPicker customerName={customerName} kindLabel={KINDS[kind].split(' ')[0]} onClose={() => setFromSp(false)} onPick={f => { setFromSp(false); upload([f]); }} />}
           {!service.files.length ? <p className="mt-2 text-xs text-slate-500">No documents yet. Upload the PO, BOQ or approval email as proof.</p> : <ul className="mt-2 divide-y divide-slate-800 rounded-lg border border-slate-800">{service.files.map(f => <li key={f.id} className="flex items-center gap-2 px-3 py-2 text-sm"><FileText size={15} className="shrink-0 text-[#ea580c]" /><span className="rounded bg-[#ffedd5] px-1.5 text-[11px] font-medium text-[#9a3412]">{KINDS[f.kind] || f.kind}</span><span className="min-w-0 flex-1 truncate text-slate-200" title={f.filename}>{f.filename}</span><span className="hidden text-xs text-slate-500 sm:inline">{size(f.size)} · {when(f.created_at)}</span>{viewable(f) && <button type="button" aria-label={`View ${f.filename}`} title="View" onClick={() => view(f)} className="rounded p-1 text-slate-500 hover:text-[#c2410c]"><Eye size={14} /></button>}<button type="button" aria-label={`Download ${f.filename}`} onClick={() => download(f)} className="rounded p-1 text-slate-500 hover:text-[#c2410c]"><Download size={14} /></button>{canEdit && <button type="button" aria-label={`Delete ${f.filename}`} onClick={() => window.confirm(`Delete ${f.filename}?`) && act(() => api.deleteBillingServiceFile(f.id), 'Document deleted')} className="rounded p-1 text-slate-500 hover:text-red-400"><X size={14} /></button>}</li>)}</ul>}
         </section>
         <section>
@@ -303,7 +305,7 @@ export default function BillingServices({ customerId, customerName = '', canEdit
                       <span className="hidden sm:block"><span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${cls}`}>{label}</span></span>
                       <span className="flex flex-wrap items-center justify-end gap-2 text-xs text-slate-500">{gaps.length > 0 && <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-600">Missing {gaps.join(', ')}</span>}<span className="inline-flex items-center gap-0.5"><Paperclip size={12} />{x.files.length}</span><span className="inline-flex items-center gap-0.5"><MessageSquare size={12} />{x.notes.length}</span><ChevronDown size={16} className={`transition ${expanded ? 'rotate-180' : ''}`} /></span>
                     </button>
-                    {expanded && <div className="border-t border-slate-800"><ServiceCard service={x} subName={subName(x.workload_id)} canEdit={canEdit} onChanged={load} onEdit={() => setEditing(x)} onDeleted={() => { setItems(list => list.filter(i => i.id !== x.id)); setOpen(''); }} /></div>}
+                    {expanded && <div className="border-t border-slate-800"><ServiceCard service={x} subName={subName(x.workload_id)} canEdit={canEdit} customerName={customerName} poSource={poSource} onChanged={load} onEdit={() => setEditing(x)} onDeleted={() => { setItems(list => list.filter(i => i.id !== x.id)); setOpen(''); }} /></div>}
                   </li>
                 );
               })}

@@ -62,6 +62,12 @@ export const poLibraryRequest = {
   scopes: ['https://graph.microsoft.com/Sites.Read.All'],
 };
 
+// Read-only Outlook access for customer mail insights (approvals, BOQs, reasons
+// for bill changes). Needs admin approval once in tenants without user consent.
+export const mailRequest = {
+  scopes: ['https://graph.microsoft.com/Mail.Read'],
+};
+
 export const billingFilesRequest = {
   scopes: ['https://graph.microsoft.com/User.Read', 'https://graph.microsoft.com/Files.ReadWrite.All', 'https://graph.microsoft.com/Sites.Read.All'],
 };
