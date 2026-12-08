@@ -39,6 +39,10 @@ def search_terms(customer, services):
     domain = email.split('@', 1)[1] if '@' in email else ''
     if domain and domain not in PUBLIC_MAIL:
         terms.append(domain)
+    for d in (customer.get('crm_domains') or '').split(','):
+        d = d.strip().lower()
+        if d and d not in PUBLIC_MAIL and d not in terms:
+            terms.append(d)
     for s in services:
         for ref in (s.get('po_number'), s.get('boq_ref')):
             ref = (ref or '').strip()

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowUpRight, Building2, CalendarRange, FileText, Link2, CheckCircle2, Download, Eye, Layers, Mail, Upload, Settings } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Building2, CalendarRange, FileText, Link2, CheckCircle2, Download, Eye, Layers, Mail, Upload, Settings, Handshake } from 'lucide-react';
 import Modal from '../components/Common/Modal';
 import * as api from '../api/client';
 import { errorMessage } from '../utils/apiError';
@@ -9,6 +9,7 @@ import BillingLedger, { LedgerImport } from '../components/Common/BillingLedger'
 import BillingServices from '../components/Common/BillingServices';
 import CustomerMail from '../components/Common/CustomerMail';
 import MailInbox from '../components/Common/MailInbox';
+import CustomerCrm from '../components/Common/CustomerCrm';
 import toast from 'react-hot-toast';
 import AzureLinks, { CustomerAzureChip } from '../components/Common/AzureLinks';
 import { CustomerDirectory, CustomerHeader, ProfileTabs } from '../components/billing-ui/crm';
@@ -98,7 +99,7 @@ function FileScanIcon() { return <Upload className="mb-4 text-blue-400" size={24
 
 function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
   const [params, setParams] = useSearchParams();
-  const view = ['monthly', 'services', 'bills', 'mail', 'details'].includes(params.get('view')) ? params.get('view') : 'monthly';
+  const view = ['monthly', 'services', 'bills', 'mail', 'crm', 'details'].includes(params.get('view')) ? params.get('view') : 'monthly';
   const setView = next => setParams(previous => { const p = new URLSearchParams(previous); p.set('view', next); p.delete('review'); return p; });
   const [data, setData] = useState(null);
   const [revision, setRevision] = useState(0);
@@ -129,8 +130,9 @@ function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
     ]} />
     {!!customer.archived && <BillingNotice>This customer is archived. Restore it in Customer details to make changes.</BillingNotice>}
     {error && <BillingNotice error>{error}</BillingNotice>}{message && <BillingNotice>{message}</BillingNotice>}
-    <ProfileTabs value={view} onChange={setView} items={[['monthly', 'Monthly billing', CalendarRange], ['services', 'Services & POs', Layers], ['bills', 'Bills & uploads', FileText, pending], ['mail', 'Mail', Mail], ['details', 'Customer details', Building2]]} />
+    <ProfileTabs value={view} onChange={setView} items={[['monthly', 'Monthly billing', CalendarRange], ['services', 'Services & POs', Layers], ['bills', 'Bills & uploads', FileText, pending], ['mail', 'Mail', Mail], ['crm', 'CRM', Handshake], ['details', 'Customer details', Building2]]} />
     {view === 'mail' && <div className="space-y-4"><MailInbox customerId={customer.id} canEdit={canEdit} /><CustomerMail customerId={customer.id} canEdit={canEdit} /></div>}
+    {view === 'crm' && <CustomerCrm customer={customer} canEdit={canEdit} onCustomerChanged={onCustomerChanged} />}
     {view === 'monthly' && <BillingLedger customerId={customer.id} canEdit={canEdit} initialReview={params.get('review') === '1'} initialMonth={params.get('month') || ''} />}
     {view === 'services' && <BillingServices customerId={customer.id} customerName={customer.name} canEdit={canEdit} />}
     {view === 'details' && <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
@@ -247,8 +249,13 @@ export default function AzureBilling() {
     run(async () => { const r = await api.deleteBillingItem('customer', item.id, 'DELETE'); await load(); setError(''); window.alert(`Deleted ${item.name} (${r.subscriptions} subscriptions, ${r.entries} monthly entries).`); });
   };
   if (params.get('map') === '1' || location.pathname.endsWith('/mapping')) return <BillingPage title="Settings" description="Link Azure subscriptions to billing customers so PO / BOQ notes show on the cost dashboard."><BillingSettingsTabs /><AzureLinks canEdit={!!settings.can_edit} /></BillingPage>;
+  const linkCrm = () => run(async () => {
+    const r = await api.linkAllCrm();
+    await load();
+    toast.success(`Freshsales: ${r.linked.length} customer${r.linked.length === 1 ? '' : 's'} linked${r.needs_choice.length ? `; ${r.needs_choice.length} need you to pick the account (open the customer → CRM)` : ''}${r.remaining ? `; run again for ${r.remaining} more` : ''}.`, { duration: 8000 });
+  });
   const exportCsv = () => run(async () => saveFile(await api.exportBillingCustomersCsv(), 'customers.csv'));
-  return <BillingPage title="Customers" description="Your customer book: billing, profit, dues and credit notes for every account in one place." actions={settings.can_edit && <Link className={secondary} to="/azure-billing/mapping"><Link2 size={16} />Map Azure subscriptions</Link>}>
+  return <BillingPage title="Customers" description="Your customer book: billing, profit, dues and credit notes for every account in one place." actions={settings.can_edit && <><button type="button" className={secondary} disabled={busy} onClick={linkCrm}><Handshake size={16} />Link CRM accounts</button><Link className={secondary} to="/azure-billing/mapping"><Link2 size={16} />Map Azure subscriptions</Link></>}>
     {error && <BillingNotice error>{error}</BillingNotice>}{id && !customer && <BillingNotice error>That customer could not be found in this workspace.</BillingNotice>}
     {adding && settings.can_edit && <section className={panel}><h2 className="mb-5 text-lg font-semibold">New customer</h2><CompanyForm busy={busy} onCancel={() => setAdding(false)} onSave={async form => run(async () => { const created = await api.createBillingCustomer(form); await load(); setParams({ customer: created.id }); setAdding(false); })} /></section>}
     {importing && settings.can_edit && <LedgerImport onImported={load} />}

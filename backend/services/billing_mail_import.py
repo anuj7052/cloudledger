@@ -146,13 +146,17 @@ def match_customer(customers, services, message, text, internal):
     mails, names = addresses(message)
     outside = [d for d in {domain_of(a) for a in mails} if d and d != internal and d not in PUBLIC_MAIL]
     for c in customers:
-        d = domain_of(c.get('contact_email'))
-        if d and d not in PUBLIC_MAIL and d in outside:
-            return c, f'mail domain {d}'
-    for c in customers:
         address = (c.get('contact_email') or '').lower()
         if address and address in mails:
             return c, f'contact {address}'
+        hit = next((a for a in mails if a in c.get('crm_emails', ())), '')
+        if hit:
+            return c, f'CRM contact {hit}'
+    for c in customers:
+        own = {domain_of(c.get('contact_email'))} | set(c.get('crm_domains') or ())
+        d = next((d for d in outside if d in own and d not in PUBLIC_MAIL), '')
+        if d:
+            return c, f'mail domain {d}'
     blob_text = f"{message.get('subject') or ''}\n{message.get('bodyPreview') or ''}\n{text[:20000]}"
     for s in services:
         for ref in (s.get('po_number'), s.get('boq_ref')):
@@ -222,6 +226,11 @@ async def rows(db, sql, args):
 
 async def load(db, owner):
     customers = await rows(db, "SELECT c.* FROM billing_customers c WHERE c.owner_id=? AND NOT EXISTS (SELECT 1 FROM billing_archives a WHERE a.owner_id=c.owner_id AND a.entity_type='customer' AND a.entity_id=c.id)", (owner,))
+    contacts = await rows(db, 'SELECT customer_id, email, domain FROM billing_crm_contacts WHERE owner_id=?', (owner,))
+    for c in customers:
+        mine = [r for r in contacts if r['customer_id'] == c['id']]
+        c['crm_emails'] = {r['email'] for r in mine}
+        c['crm_domains'] = {r['domain'] for r in mine if r['domain']} | {d for d in (c.get('crm_domains') or '').split(',') if d}
     services = await rows(db, 'SELECT * FROM billing_services WHERE owner_id=?', (owner,))
     known = list(DEFAULT_DISTRIBUTORS) + [r['distributor'] for r in await rows(db, "SELECT DISTINCT distributor FROM billing_ledger WHERE owner_id=? AND distributor<>''", (owner,))]
     return customers, services, list(dict.fromkeys(known))

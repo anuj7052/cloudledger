@@ -109,6 +109,12 @@ class Settings(BaseSettings):
     BILLING_MAIL_APP_SYNC: bool = False
     BILLING_MAIL_TENANT_ID: str = ""
     BILLING_MAIL_SYNC_MINUTES: int = 30
+    # CRM for billing customers (same accounts as Customer360 Hub). On App
+    # Service the keys are Key Vault references; never put real keys in code.
+    FRESHSALES_DOMAIN: str = "foetron.freshsales.io"
+    FRESHSALES_API_KEY: str = ""
+    FRESHDESK_DOMAIN: str = "foetronsupport.freshdesk.com"
+    FRESHDESK_API_KEY: str = ""
 
     @property
     def cors_origins_list(self) -> List[str]:

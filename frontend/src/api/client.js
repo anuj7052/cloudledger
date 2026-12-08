@@ -951,6 +951,14 @@ export async function autoMailImport() {
     return await api.post('/billing/mail-import/run', { days: 60 }, { headers: { 'X-Billing-Mail-Token': token }, timeout: 240000 }).then(r => r.data);
   } catch { return null; }
 }
+// CRM (Freshsales accounts, contacts, deals + Freshdesk tickets) for billing customers only.
+export const getCrmStatus = () => api.get('/billing/crm/status').then(r => r.data);
+export const getCustomerCrm = (customerId, refresh = false) => api.get(`/billing/customers/${encodeURIComponent(customerId)}/crm`, { params: refresh ? { refresh: true } : {}, timeout: 90000 }).then(r => r.data);
+export const searchCrmAccounts = q => api.get('/billing/crm/search', { params: { q } }).then(r => r.data);
+export const linkCustomerCrm = (customerId, accountId) => api.post(`/billing/customers/${encodeURIComponent(customerId)}/crm/link`, { account_id: accountId }, { timeout: 90000 }).then(r => r.data);
+export const unlinkCustomerCrm = customerId => api.delete(`/billing/customers/${encodeURIComponent(customerId)}/crm/link`).then(r => r.data);
+export const applyCustomerCrm = (customerId, fields) => api.post(`/billing/customers/${encodeURIComponent(customerId)}/crm/apply`, { fields }).then(r => r.data);
+export const linkAllCrm = () => api.post('/billing/crm/link-all', {}, { timeout: 240000 }).then(r => r.data);
 export const getPoSource = () => api.get('/billing/po-source').then(r => r.data);
 export const browsePoSource = async params => api.get('/billing/po-source/items', { params, headers: await sharePointHeaders() }).then(r => r.data);
 export const downloadPoSource = async (driveId, itemId) => api.get(`/billing/po-source/items/${encodeURIComponent(driveId)}/${encodeURIComponent(itemId)}/content`, { responseType: 'blob', headers: await sharePointHeaders(), timeout: 120000 }).then(r => r.data);

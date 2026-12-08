@@ -142,6 +142,12 @@ SCHEMAS = {
         created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
         UNIQUE(owner_id, message_id, part_id)
     )""",
+    # Contacts of the linked Freshsales account, used to recognise a customer's mail.
+    "billing_crm_contacts": """CREATE TABLE IF NOT EXISTS billing_crm_contacts (
+        owner_id INTEGER NOT NULL, customer_id TEXT NOT NULL, email TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT '', domain TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY(owner_id, customer_id, email)
+    )""",
     "billing_mail_sync": """CREATE TABLE IF NOT EXISTS billing_mail_sync (
         owner_id INTEGER PRIMARY KEY REFERENCES users(id), mailbox TEXT NOT NULL DEFAULT '',
         last_run TEXT NOT NULL DEFAULT '', last_result TEXT NOT NULL DEFAULT '{}'
@@ -172,7 +178,8 @@ MIGRATIONS = {
     "billing_extra_charges": {"distributor": "TEXT NOT NULL DEFAULT ''", "distributor_amount": "TEXT", "distributor_invoice": "TEXT NOT NULL DEFAULT ''", "notes": "TEXT NOT NULL DEFAULT ''"},
     # CRM profile fields. Added columns only: existing customer rows keep every value.
     "billing_customers": {"phone": "TEXT NOT NULL DEFAULT ''", "gstin": "TEXT NOT NULL DEFAULT ''", "billing_address": "TEXT NOT NULL DEFAULT ''",
-                          "account_manager": "TEXT NOT NULL DEFAULT ''", "status": "TEXT NOT NULL DEFAULT 'active'", "payment_terms": "TEXT NOT NULL DEFAULT ''"},
+                          "account_manager": "TEXT NOT NULL DEFAULT ''", "status": "TEXT NOT NULL DEFAULT 'active'", "payment_terms": "TEXT NOT NULL DEFAULT ''",
+                          "crm_account_id": "TEXT NOT NULL DEFAULT ''", "crm_name": "TEXT NOT NULL DEFAULT ''", "crm_domains": "TEXT NOT NULL DEFAULT ''"},
 }
 
 # Distributors offered by default; any other name typed in is remembered.
