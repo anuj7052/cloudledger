@@ -74,3 +74,16 @@ async def test_link_all_only_links_clear_matches(db, fake):  # noqa: F811
     await customer_routes.create_customer(customer_routes.CustomerInput(name='Unknown Co'), USER, db)
     result = await routes.link_all(USER, db)
     assert [x['account'] for x in result['linked']] == ['Acme Retail Pvt Ltd'] and result['needs_choice'] == ['Unknown Co']
+
+
+@pytest.mark.asyncio
+async def test_unresolved_key_vault_reference_is_never_sent(db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(crm.settings, 'FRESHSALES_API_KEY', '@Microsoft.KeyVault(VaultName=v;SecretName=freshsales-api-key)')
+    monkeypatch.setattr(crm.settings, 'FRESHDESK_API_KEY', '@Microsoft.KeyVault(VaultName=v;SecretName=freshdesk-api-key)')
+    assert not crm.fs_configured() and not crm.fd_configured()
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme'), USER, db)
+    view = await routes.customer_crm(c['id'], False, USER, db)
+    assert view == {'configured': False, 'message': crm.VAULT_DENIED.format(name='Freshsales (freshsales-api-key)')}
+    assert (await crm.tickets(['acme.in'], []))[1].startswith('The app cannot read the Freshdesk')
+    monkeypatch.setattr(crm.settings, 'FRESHSALES_API_KEY', '  abc123  \n')
+    assert crm.key(crm.settings.FRESHSALES_API_KEY) == 'abc123'

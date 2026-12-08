@@ -26,12 +26,27 @@ _cache = {}
 _lookups = {'at': 0.0, 'stages': {}}
 
 
+VAULT_DENIED = ('The app cannot read the {name} key from Key Vault yet. An Azure admin must give the app '
+                '"Key Vault Secrets User" on that secret, then restart the app.')
+
+
+def key(value):
+    """The key, or '' when unset. An App Service Key Vault reference that could not be
+    resolved arrives as the literal "@Microsoft.KeyVault(...)" text; never send that."""
+    value = (value or '').strip()
+    return '' if value.startswith('@Microsoft.KeyVault') else value
+
+
+def vault_pending(value):
+    return (value or '').strip().startswith('@Microsoft.KeyVault')
+
+
 def fs_configured():
-    return bool(settings.FRESHSALES_DOMAIN and settings.FRESHSALES_API_KEY)
+    return bool(settings.FRESHSALES_DOMAIN and key(settings.FRESHSALES_API_KEY))
 
 
 def fd_configured():
-    return bool(settings.FRESHDESK_DOMAIN and settings.FRESHDESK_API_KEY)
+    return bool(settings.FRESHDESK_DOMAIN and key(settings.FRESHDESK_API_KEY))
 
 
 def _host(domain):
@@ -53,10 +68,12 @@ def domain_of(text):
 
 class Freshsales:
     def __init__(self):
+        if vault_pending(settings.FRESHSALES_API_KEY):
+            raise HTTPException(503, VAULT_DENIED.format(name='Freshsales (freshsales-api-key)'))
         if not fs_configured():
             raise HTTPException(503, 'Freshsales is not connected. Add FRESHSALES_API_KEY (a Key Vault reference) in the app settings.')
         self.base = f'{_host(settings.FRESHSALES_DOMAIN)}/api'
-        self.client = httpx.AsyncClient(timeout=30, headers={'Authorization': f'Token token={settings.FRESHSALES_API_KEY}', 'Content-Type': 'application/json'})
+        self.client = httpx.AsyncClient(timeout=30, headers={'Authorization': f'Token token={key(settings.FRESHSALES_API_KEY)}', 'Content-Type': 'application/json'})
 
     async def close(self):
         await self.client.aclose()
@@ -72,8 +89,10 @@ class Freshsales:
             if r.status_code == 429 and attempt < 2:
                 await asyncio.sleep(float(r.headers.get('Retry-After') or 2))
                 continue
-            if r.status_code in (401, 403):
-                raise HTTPException(502, 'Freshsales refused the API key. Check the freshsales-api-key secret.')
+            if r.status_code == 401:
+                raise HTTPException(502, 'Freshsales refused the API key. Check the freshsales-api-key secret in Key Vault.')
+            if r.status_code == 403:
+                raise HTTPException(502, 'Freshsales does not allow this API key to read that record.')
             if r.status_code == 404:
                 raise HTTPException(404, 'That Freshsales account was not found.')
             if r.is_error:
@@ -143,14 +162,19 @@ class Freshsales:
 
 async def tickets(domains, emails):
     """Freshdesk tickets for the account's domains (company) or contact emails. Returns (tickets, error)."""
+    if vault_pending(settings.FRESHDESK_API_KEY):
+        return [], VAULT_DENIED.format(name='Freshdesk (freshdesk-api-key)')
     if not fd_configured():
         return [], 'Freshdesk is not connected.'
-    token = base64.b64encode(f'{settings.FRESHDESK_API_KEY}:X'.encode()).decode()
+    token = base64.b64encode(f'{key(settings.FRESHDESK_API_KEY)}:X'.encode()).decode()
     base = f'{_host(settings.FRESHDESK_DOMAIN)}/api/v2'
     out, seen = [], set()
     async with httpx.AsyncClient(timeout=30, headers={'Authorization': f'Basic {token}'}) as client:
         async def get(path, params=None):
             r = await client.get(base + path, params=params)
+            if r.status_code == 429:
+                await asyncio.sleep(min(float(r.headers.get('Retry-After') or 2), 10))
+                r = await client.get(base + path, params=params)
             if r.status_code in (401, 403):
                 raise PermissionError
             return r.json() if r.is_success else None

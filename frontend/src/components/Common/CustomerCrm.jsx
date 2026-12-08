@@ -75,7 +75,7 @@ export default function CustomerCrm({ customer, canEdit, onCustomerChanged }) {
 
   if (error) return <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-600">{error} <button type="button" className="ml-2 underline" onClick={() => load()}>Retry</button></div>;
   if (!data) return <p className="flex items-center gap-2 px-1 py-6 text-sm text-slate-400" role="status"><Loader2 className="h-4 w-4 animate-spin" />Loading CRM…</p>;
-  if (!data.configured) return <section className={`${card} p-5 text-sm text-slate-400`}><p className="font-semibold text-slate-100">CRM is not connected yet</p><p className="mt-1">The app needs read access to the Freshsales key in Key Vault. Ask your Azure admin to finish the CRM setup.</p></section>;
+  if (!data.configured) return <section className={`${card} p-5 text-sm text-slate-400`}><p className="font-semibold text-slate-100">CRM is not connected yet</p><p className="mt-1">{data.message || 'The app needs read access to the Freshsales key in Key Vault. Ask your Azure admin to finish the CRM setup.'}</p></section>;
   if (!data.linked) return <LinkPicker customer={customer} candidates={data.candidates || []} canEdit={canEdit} onLinked={() => { load(); onCustomerChanged?.(); }} />;
 
   const a = data.account;

@@ -40,7 +40,8 @@ async def fill(db, owner, user, customer, data, fields, only_empty):
 
 @router.get('/crm/status')
 async def status(user=Depends(get_current_user)):
-    return {'freshsales': crm.fs_configured(), 'freshdesk': crm.fd_configured()}
+    return {'freshsales': crm.fs_configured(), 'freshdesk': crm.fd_configured(),
+            'vault_pending': crm.vault_pending(crm.settings.FRESHSALES_API_KEY) or crm.vault_pending(crm.settings.FRESHDESK_API_KEY)}
 
 
 @router.get('/customers/{customer_id}/crm')
@@ -48,7 +49,7 @@ async def customer_crm(customer_id: str, refresh: bool = False, user=Depends(get
     owner = user['account_id']
     customer = await ledger.get_entity(db, owner, 'customer', customer_id)
     if not crm.fs_configured():
-        return {'configured': False}
+        return {'configured': False, 'message': crm.VAULT_DENIED.format(name='Freshsales (freshsales-api-key)') if crm.vault_pending(crm.settings.FRESHSALES_API_KEY) else 'Freshsales is not connected.'}
     if not customer.get('crm_account_id'):
         fs = crm.Freshsales()
         try:
