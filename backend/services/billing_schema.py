@@ -128,9 +128,28 @@ SCHEMAS = {
         entity_id TEXT NOT NULL, action TEXT NOT NULL, before_json TEXT NOT NULL, after_json TEXT NOT NULL,
         actor TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP)
     )""",
+    # Mail auto-import: one row per mail attachment (or approval mail) the
+    # importer acted on, so nothing is imported twice and every automatic
+    # change can be reviewed, approved or undone.
+    "billing_mail_items": """CREATE TABLE IF NOT EXISTS billing_mail_items (
+        id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id),
+        message_id TEXT NOT NULL, part_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'review', customer_id TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', filename TEXT NOT NULL DEFAULT '',
+        mail_subject TEXT NOT NULL DEFAULT '', mail_from TEXT NOT NULL DEFAULT '', mail_date TEXT NOT NULL DEFAULT '',
+        web_link TEXT NOT NULL DEFAULT '', fields TEXT NOT NULL DEFAULT '{}', created TEXT NOT NULL DEFAULT '[]',
+        reviewed_by TEXT NOT NULL DEFAULT '', reviewed_at TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
+        UNIQUE(owner_id, message_id, part_id)
+    )""",
+    "billing_mail_sync": """CREATE TABLE IF NOT EXISTS billing_mail_sync (
+        owner_id INTEGER PRIMARY KEY REFERENCES users(id), mailbox TEXT NOT NULL DEFAULT '',
+        last_run TEXT NOT NULL DEFAULT '', last_result TEXT NOT NULL DEFAULT '{}'
+    )""",
 }
 
 INDEXES = [
+    "CREATE INDEX IF NOT EXISTS idx_billing_mail_items_owner ON billing_mail_items(owner_id,status,created_at)",
     "CREATE INDEX IF NOT EXISTS idx_billing_changes_owner ON billing_changes(owner_id,created_at)",
     "CREATE INDEX IF NOT EXISTS idx_billing_services_owner ON billing_services(owner_id,customer_id,workload_id)",
     "CREATE INDEX IF NOT EXISTS idx_billing_service_files ON billing_service_files(owner_id,service_id)",

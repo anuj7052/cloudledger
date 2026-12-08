@@ -927,6 +927,30 @@ const sharePointHeaders = () => graphHeader(poLibraryRequest, 'X-Billing-Graph-T
 const mailHeaders = () => graphHeader(mailRequest, 'X-Billing-Mail-Token', MAIL_ADMIN_MESSAGE);
 export const getMailInsights = async (customer, months = 18) => api.get(`/billing/customers/${encodeURIComponent(customer)}/mail-insights`, { params: { months }, headers: await mailHeaders(), timeout: 90000 }).then(r => r.data);
 export const attachMailToService = async (serviceId, messageId, kind = 'approval') => api.post(`/billing/services/${encodeURIComponent(serviceId)}/mail-attach`, { message_id: messageId, kind }, { headers: await mailHeaders(), timeout: 90000 }).then(r => r.data);
+// Mail auto-import: POs, BOQs, bills and approvals from Outlook, each kept for review.
+export const getMailImport = (params = {}) => api.get('/billing/mail-import', { params }).then(r => r.data);
+export const runMailImport = async (days = 60) => api.post('/billing/mail-import/run', { days }, { headers: await mailHeaders(), timeout: 240000 }).then(r => r.data);
+export const approveMailItem = id => api.post(`/billing/mail-import/${encodeURIComponent(id)}/approve`).then(r => r.data);
+export const approveAllMailItems = () => api.post('/billing/mail-import/approve-all').then(r => r.data);
+export const undoMailItem = id => api.post(`/billing/mail-import/${encodeURIComponent(id)}/undo`).then(r => r.data);
+export const ignoreMailItem = id => api.post(`/billing/mail-import/${encodeURIComponent(id)}/ignore`).then(r => r.data);
+export const assignMailItem = async (id, customerId) => api.post(`/billing/mail-import/${encodeURIComponent(id)}/assign`, { customer_id: customerId }, { headers: await mailHeaders(), timeout: 120000 }).then(r => r.data);
+const MAIL_AUTO_KEY = 'billing-mail-auto-import';
+const MAIL_AUTO_MINUTES = 30;
+// Runs on its own when the billing pages open: silent token only (never a pop-up),
+// at most every 30 minutes per browser. Returns the run result, or null if skipped.
+export async function autoMailImport() {
+  const last = Number(localStorage.getItem(MAIL_AUTO_KEY) || 0);
+  if (Date.now() - last < MAIL_AUTO_MINUTES * 60000) return null;
+  const account = msalInstance.getActiveAccount() || msalInstance.getAllAccounts()[0];
+  if (!account) return null;
+  let token = '';
+  try { token = (await msalInstance.acquireTokenSilent({ ...mailRequest, account })).accessToken; } catch { return null; }
+  localStorage.setItem(MAIL_AUTO_KEY, String(Date.now()));
+  try {
+    return await api.post('/billing/mail-import/run', { days: 60 }, { headers: { 'X-Billing-Mail-Token': token }, timeout: 240000 }).then(r => r.data);
+  } catch { return null; }
+}
 export const getPoSource = () => api.get('/billing/po-source').then(r => r.data);
 export const browsePoSource = async params => api.get('/billing/po-source/items', { params, headers: await sharePointHeaders() }).then(r => r.data);
 export const downloadPoSource = async (driveId, itemId) => api.get(`/billing/po-source/items/${encodeURIComponent(driveId)}/${encodeURIComponent(itemId)}/content`, { responseType: 'blob', headers: await sharePointHeaders(), timeout: 120000 }).then(r => r.data);

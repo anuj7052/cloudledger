@@ -44,7 +44,7 @@ from routers import (
     admin, tenants, subscriptions, costs, services, upload, bandwidth, boq,
     guide, integrations, orphaned, scans, changes, activity, prices, security,
     compute, anomalies, team, provision, actions, network,
-    timeline, billing, billing_ledger, billing_services, billing_links, billing_combined, billing_reminders, billing_credits, cost_notes,
+    timeline, billing, billing_ledger, billing_services, billing_links, billing_combined, billing_reminders, billing_credits, cost_notes, billing_mail_import,
 )
 
 log = logging.getLogger("app")
@@ -57,6 +57,7 @@ API_ROUTERS = [
     billing_links.router,
     billing_combined.router,
     billing_reminders.router,
+    billing_mail_import.router,
     cost_notes.router,
     tenants.router,
     subscriptions.router,
@@ -154,10 +155,12 @@ async def lifespan(app: FastAPI):
     # deployment has none, and a backup policy that depends on infrastructure
     # which does not exist has been described rather than implemented.
     backup_task = asyncio.create_task(backup.run_forever(settings.DB_PATH))
+    mail_task = asyncio.create_task(billing_mail_import.run_forever(settings.DB_PATH))
     try:
         yield
     finally:
         backup_task.cancel()
+        mail_task.cancel()
 
 
 app = FastAPI(

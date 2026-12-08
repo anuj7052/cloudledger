@@ -1,0 +1,183 @@
+"""Mail auto-import: run it, list what it did, approve, assign or undo."""
+import asyncio
+import json
+import logging
+from datetime import datetime, timezone
+
+import aiosqlite
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel, Field
+
+from auth.dependencies import get_current_user, require_workspace_admin
+from core.config import settings
+from core.db import get_db
+from services import billing_ledger as ledger, billing_mail_import as importer
+
+router = APIRouter(prefix='/api/billing', tags=['Azure Billing mail import'])
+log = logging.getLogger('app')
+_running = set()
+
+
+class RunInput(BaseModel):
+    days: int = Field(default=60, ge=1, le=365)
+
+
+class AssignInput(BaseModel):
+    customer_id: str = Field(min_length=1, max_length=64)
+
+
+def shaped(row):
+    out = dict(row)
+    out['fields'] = json.loads(out.get('fields') or '{}')
+    out['created'] = json.loads(out.get('created') or '[]')
+    return out
+
+
+async def item_for(db, owner, item_id):
+    row = await ledger.one(db, 'SELECT * FROM billing_mail_items WHERE owner_id=? AND id=?', (owner, item_id))
+    if not row:
+        raise HTTPException(404, 'Import item not found.')
+    return row
+
+
+@router.get('/mail-import')
+async def list_items(status: str = '', customer_id: str = '', user=Depends(get_current_user), db=Depends(get_db)):
+    owner = user['account_id']
+    sql, args = 'SELECT i.*, c.name AS customer_name FROM billing_mail_items i LEFT JOIN billing_customers c ON c.owner_id=i.owner_id AND c.id=i.customer_id WHERE i.owner_id=?', [owner]
+    if status:
+        sql += ' AND i.status=?'
+        args.append(status)
+    else:
+        sql += " AND i.status<>'skipped'"
+    if customer_id:
+        sql += ' AND i.customer_id=?'
+        args.append(customer_id)
+    async with db.execute(sql + ' ORDER BY i.mail_date DESC, i.created_at DESC LIMIT 300', args) as cursor:
+        items = [shaped(r) for r in await cursor.fetchall()]
+    sync = await ledger.one(db, 'SELECT * FROM billing_mail_sync WHERE owner_id=?', (owner,)) or {}
+    async with db.execute('SELECT status, COUNT(*) AS n FROM billing_mail_items WHERE owner_id=? GROUP BY status', (owner,)) as cursor:
+        counts = {r['status']: r['n'] for r in await cursor.fetchall()}
+    return {'items': items, 'counts': counts, 'sync': {'mailbox': sync.get('mailbox', ''), 'last_run': sync.get('last_run', ''), 'last_result': json.loads(sync.get('last_result') or '{}'),
+                                                       'background': background_enabled()}}
+
+
+@router.post('/mail-import/run')
+async def run_import(body: RunInput | None = None, user=Depends(require_workspace_admin), db=Depends(get_db), mail_token: str = Header(default='', alias='X-Billing-Mail-Token')):
+    if not mail_token:
+        raise HTTPException(403, 'Connect Outlook to import from mail.')
+    owner = user['account_id']
+    if owner in _running:
+        raise HTTPException(409, 'A mail import is already running. It will finish on its own.')
+    _running.add(owner)
+    graph = importer.GraphMail(mail_token)
+    try:
+        return await importer.run(db, owner, graph, (body or RunInput()).days)
+    finally:
+        _running.discard(owner)
+        await graph.close()
+
+
+@router.post('/mail-import/{item_id}/approve')
+async def approve(item_id: str, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    owner = user['account_id']
+    item = await item_for(db, owner, item_id)
+    if item['status'] != 'review':
+        raise HTTPException(409, 'Only items waiting for review can be approved.')
+    entry = json.loads(item['fields'] or '{}').get('entry_id')
+    if entry:
+        await db.execute("UPDATE billing_ledger SET status='recorded',updated_by=?,updated_at=CURRENT_TIMESTAMP,revision=revision+1 WHERE owner_id=? AND id=? AND status='needs_review'", (user['user_id'], owner, entry))
+    await db.execute("UPDATE billing_mail_items SET status='approved',reviewed_by=?,reviewed_at=? WHERE owner_id=? AND id=?", (user.get('email') or user['user_id'], datetime.now(timezone.utc).isoformat(timespec='seconds'), owner, item_id))
+    await ledger.audit(db, owner, user['user_id'], 'mail_item', item_id, 'approve', {'status': 'review'}, {'status': 'approved'})
+    await db.commit()
+    return shaped(await item_for(db, owner, item_id))
+
+
+@router.post('/mail-import/approve-all')
+async def approve_all(user=Depends(require_workspace_admin), db=Depends(get_db)):
+    owner = user['account_id']
+    async with db.execute("SELECT id FROM billing_mail_items WHERE owner_id=? AND status='review'", (owner,)) as cursor:
+        ids = [r[0] for r in await cursor.fetchall()]
+    for key in ids:
+        await approve(key, user, db)
+    return {'approved': len(ids)}
+
+
+@router.post('/mail-import/{item_id}/undo')
+async def undo(item_id: str, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    owner = user['account_id']
+    item = await item_for(db, owner, item_id)
+    if item['status'] not in ('review', 'approved'):
+        raise HTTPException(409, 'Nothing to undo for this item.')
+    removed = await importer.undo(db, owner, item)
+    await db.execute("UPDATE billing_mail_items SET status='undone',created='[]',reviewed_by=?,reviewed_at=? WHERE owner_id=? AND id=?", (user.get('email') or user['user_id'], datetime.now(timezone.utc).isoformat(timespec='seconds'), owner, item_id))
+    await db.commit()
+    return {'removed': removed, 'item': shaped(await item_for(db, owner, item_id))}
+
+
+@router.post('/mail-import/{item_id}/ignore')
+async def ignore(item_id: str, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    owner = user['account_id']
+    item = await item_for(db, owner, item_id)
+    if item['status'] != 'unmatched':
+        raise HTTPException(409, 'Undo the item instead.')
+    await db.execute("UPDATE billing_mail_items SET status='ignored',reviewed_by=? WHERE owner_id=? AND id=?", (user.get('email') or user['user_id'], owner, item_id))
+    await db.commit()
+    return shaped(await item_for(db, owner, item_id))
+
+
+@router.post('/mail-import/{item_id}/assign')
+async def assign(item_id: str, body: AssignInput, user=Depends(require_workspace_admin), db=Depends(get_db), mail_token: str = Header(default='', alias='X-Billing-Mail-Token')):
+    if not mail_token:
+        raise HTTPException(403, 'Connect Outlook to import from mail.')
+    owner = user['account_id']
+    item = await item_for(db, owner, item_id)
+    if item['status'] not in ('unmatched', 'ignored'):
+        raise HTTPException(409, 'This item was already imported. Undo it first to import it for another customer.')
+    customer = await ledger.get_entity(db, owner, 'customer', body.customer_id)
+    graph = importer.GraphMail(mail_token)
+    try:
+        status = await importer.assign(db, owner, graph, item, dict(customer))
+    finally:
+        await graph.close()
+    return {'status': status}
+
+
+# ------------------------------------------------- optional background sync
+
+def background_enabled():
+    return bool(settings.BILLING_MAIL_APP_SYNC and settings.AZURE_CLIENT_ID and settings.AZURE_CLIENT_SECRET and settings.BILLING_MAIL_TENANT_ID)
+
+
+async def sync_all(db_path):
+    """Import for every workspace that connected a mailbox, using an app token."""
+    token = await importer.app_token(settings.BILLING_MAIL_TENANT_ID, settings.AZURE_CLIENT_ID, settings.AZURE_CLIENT_SECRET)
+    async with aiosqlite.connect(db_path) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT owner_id, mailbox FROM billing_mail_sync WHERE mailbox<>''") as cursor:
+            boxes = [dict(r) for r in await cursor.fetchall()]
+        for box in boxes:
+            if box['owner_id'] in _running:
+                continue
+            _running.add(box['owner_id'])
+            graph = importer.GraphMail(token, box['mailbox'])
+            try:
+                result = await importer.run(db, box['owner_id'], graph, mailbox=box['mailbox'])
+                log.info('mail import finished', extra={'owner': box['owner_id'], 'review': result['review'], 'unmatched': result['unmatched']})
+            except Exception:
+                log.exception('mail import failed', extra={'owner': box['owner_id']})
+            finally:
+                _running.discard(box['owner_id'])
+                await graph.close()
+
+
+async def run_forever(db_path):
+    """Every BILLING_MAIL_SYNC_MINUTES while the app runs. Off unless configured."""
+    if not background_enabled():
+        return
+    await asyncio.sleep(60)
+    while True:
+        try:
+            await sync_all(db_path)
+        except Exception:
+            log.exception('mail import background run failed')
+        await asyncio.sleep(max(10, settings.BILLING_MAIL_SYNC_MINUTES) * 60)

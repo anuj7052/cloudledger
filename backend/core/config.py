@@ -103,6 +103,12 @@ class Settings(BaseSettings):
     # SharePoint site that holds the company's POs (read with each user's own
     # Microsoft sign-in). Set in .env / App Service settings, not in code.
     BILLING_PO_SHAREPOINT_SITE: str = ""
+    # Mail auto-import in the background (no one signed in). Needs the Graph
+    # Mail.Read *application* permission with admin consent, AZURE_CLIENT_SECRET,
+    # and the tenant id. Off by default: imports then run when a user opens the app.
+    BILLING_MAIL_APP_SYNC: bool = False
+    BILLING_MAIL_TENANT_ID: str = ""
+    BILLING_MAIL_SYNC_MINUTES: int = 30
 
     @property
     def cors_origins_list(self) -> List[str]:

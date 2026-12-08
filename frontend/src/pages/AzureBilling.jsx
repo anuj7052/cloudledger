@@ -8,6 +8,8 @@ import { billingMoney, billingMonth, documentStatus } from '../utils/billingPres
 import BillingLedger, { LedgerImport } from '../components/Common/BillingLedger';
 import BillingServices from '../components/Common/BillingServices';
 import CustomerMail from '../components/Common/CustomerMail';
+import MailInbox from '../components/Common/MailInbox';
+import toast from 'react-hot-toast';
 import AzureLinks, { CustomerAzureChip } from '../components/Common/AzureLinks';
 import { CustomerDirectory, CustomerHeader, ProfileTabs } from '../components/billing-ui/crm';
 import { BillingPage, BillingNotice, BillingEmpty, BillingSettingsTabs, billingInput as input, billingButton as primary, billingSecondary as secondary, billingPanel as panel } from '../components/billing-ui/workspace';
@@ -128,7 +130,7 @@ function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
     {!!customer.archived && <BillingNotice>This customer is archived. Restore it in Customer details to make changes.</BillingNotice>}
     {error && <BillingNotice error>{error}</BillingNotice>}{message && <BillingNotice>{message}</BillingNotice>}
     <ProfileTabs value={view} onChange={setView} items={[['monthly', 'Monthly billing', CalendarRange], ['services', 'Services & POs', Layers], ['bills', 'Bills & uploads', FileText, pending], ['mail', 'Mail', Mail], ['details', 'Customer details', Building2]]} />
-    {view === 'mail' && <CustomerMail customerId={customer.id} canEdit={canEdit} />}
+    {view === 'mail' && <div className="space-y-4"><MailInbox customerId={customer.id} canEdit={canEdit} /><CustomerMail customerId={customer.id} canEdit={canEdit} /></div>}
     {view === 'monthly' && <BillingLedger customerId={customer.id} canEdit={canEdit} initialReview={params.get('review') === '1'} initialMonth={params.get('month') || ''} />}
     {view === 'services' && <BillingServices customerId={customer.id} customerName={customer.name} canEdit={canEdit} />}
     {view === 'details' && <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
@@ -215,9 +217,23 @@ export default function AzureBilling() {
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
   const [summary, setSummary] = useState({});
+  const [mailRev, setMailRev] = useState(0);
   const loadSummary = useCallback(() => api.getBillingCustomersSummary().then(d => setSummary(Object.fromEntries((d.items || []).map(r => [r.customer_id, r])))).catch(() => {}), []);
   const load = useCallback(async () => { const [list, config] = await Promise.all([api.listBillingCustomers(), api.getBillingConnection()]); setCustomers(list.items); setSettings(config); loadSummary(); }, [loadSummary]);
   useEffect(() => { let live = true; Promise.all([api.listBillingCustomers(), api.getBillingConnection()]).then(([list, config]) => { if (live) { setCustomers(list.items); setSettings(config); } }).catch(err => { if (live) setError(errorMessage(err)); }); loadSummary(); return () => { live = false; }; }, [loadSummary]);
+  const canImportMail = !!settings?.can_edit;
+  // Mail auto-import: runs by itself (silent sign-in only, at most every 30 min).
+  useEffect(() => {
+    if (!canImportMail) return undefined;
+    let live = true;
+    api.autoMailImport().then(result => {
+      if (!live || !result || !(result.review || result.unmatched)) return;
+      toast.success(`From mail: ${result.review} new item${result.review === 1 ? '' : 's'} added for review${result.unmatched ? `, ${result.unmatched} need a customer` : ''}.`);
+      setMailRev(v => v + 1);
+      load().catch(() => {});
+    });
+    return () => { live = false; };
+  }, [canImportMail, load]);
   const run = async fn => { setBusy(true); setError(''); try { await fn(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); } };
   if (!settings) return <BillingPage title="Azure Billing" description="Your customer billing workspace.">{error ? <><BillingNotice error>{error}</BillingNotice><button className={secondary} onClick={() => run(load)}>Try again</button></> : <p role="status">Loading workspace…</p>}</BillingPage>;
   if (location.pathname.endsWith('/settings')) return <StorageSettings settings={settings} onReload={load} />;
@@ -237,6 +253,7 @@ export default function AzureBilling() {
     {adding && settings.can_edit && <section className={panel}><h2 className="mb-5 text-lg font-semibold">New customer</h2><CompanyForm busy={busy} onCancel={() => setAdding(false)} onSave={async form => run(async () => { const created = await api.createBillingCustomer(form); await load(); setParams({ customer: created.id }); setAdding(false); })} /></section>}
     {importing && settings.can_edit && <LedgerImport onImported={load} />}
     {!settings.connection && <BillingNotice>Connect document storage before uploading bills. <Link to="/azure-billing/settings" className="text-blue-400 underline">Open settings</Link></BillingNotice>}
+    <MailInbox key={mailRev} customers={customers} canEdit={!!settings.can_edit} onChanged={load} collapsible />
     <CustomerDirectory customers={customers} summary={summary} canEdit={canDelete} busy={busy} onAdd={() => { setAdding(v => !v); window.scrollTo({ top: 0, behavior: 'smooth' }); }} onImport={() => setImporting(v => !v)} onExport={exportCsv} onDelete={onDelete} />
     <p className="flex items-center gap-2 text-xs text-slate-500"><Settings size={14} />{settings.can_edit ? 'You can manage customers and bills.' : 'You have read-only access.'} Storage and extraction settings are separate from your billing records.</p>
   </BillingPage>;

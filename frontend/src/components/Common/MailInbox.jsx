@@ -1,0 +1,142 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import toast from 'react-hot-toast';
+import { Building2, CheckCheck, CheckCircle2, ChevronDown, ExternalLink, FileCheck2, FileSpreadsheet, Inbox, Loader2, Mail, Receipt, RefreshCw, Undo2, UserPlus, X } from 'lucide-react';
+import * as api from '../../api/client';
+import { errorMessage } from '../../utils/apiError';
+
+/*
+ * What the mail importer did on its own: POs, BOQs, bills and approvals read
+ * from Outlook and saved against customers. Every item starts as "To review";
+ * the user approves it, opens the record to correct it, or undoes it.
+ */
+
+const KIND = {
+  po: [Receipt, 'text-[#c2410c] bg-[#ffedd5]', 'PO'],
+  boq: [FileSpreadsheet, 'text-violet-600 bg-violet-500/10', 'BOQ'],
+  invoice: [Receipt, 'text-sky-600 bg-sky-500/10', 'Bill'],
+  approval: [FileCheck2, 'text-emerald-600 bg-emerald-500/10', 'Approval'],
+};
+const TABS = [['review', 'To review'], ['unmatched', 'Customer not found'], ['approved', 'Approved'], ['undone', 'Undone']];
+const btn = 'inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 px-2 text-xs font-medium text-slate-300 hover:border-[#ea580c] hover:text-[#c2410c] disabled:opacity-50';
+const primary = 'inline-flex h-7 items-center gap-1 rounded-md bg-[#ea580c] px-2.5 text-xs font-semibold text-white hover:bg-[#c2410c] disabled:opacity-50';
+const day = d => (d ? new Date(`${d.slice(0, 10)}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+const ago = iso => {
+  if (!iso) return 'never';
+  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  return mins < 1 ? 'just now' : mins < 60 ? `${mins} min ago` : mins < 1440 ? `${Math.round(mins / 60)} h ago` : day(iso);
+};
+
+function recordLink(item) {
+  if (!item.customer_id) return '';
+  const view = item.kind === 'invoice' ? 'monthly' : 'services';
+  const month = item.kind === 'invoice' && item.fields?.period ? `&month=${item.fields.period}&review=1` : '';
+  return `/azure-billing?customer=${encodeURIComponent(item.customer_id)}&view=${view}${month}`;
+}
+
+function Assign({ item, customers, onDone }) {
+  const [customer, setCustomer] = useState('');
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    try { await api.assignMailItem(item.id, customer); toast.success('Imported for the chosen customer'); onDone(); } catch (e) { toast.error(errorMessage(e)); } finally { setBusy(false); }
+  };
+  return <span className="flex items-center gap-1.5">
+    <select aria-label="Customer" value={customer} onChange={e => setCustomer(e.target.value)} className="h-7 max-w-[11rem] rounded-md border border-slate-700 bg-slate-950 px-1.5 text-xs text-slate-200">
+      <option value="">Choose customer…</option>
+      {customers.filter(c => !c.archived).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+    </select>
+    <button type="button" className={primary} disabled={!customer || busy} onClick={go}>{busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <UserPlus className="h-3 w-3" />}Import</button>
+  </span>;
+}
+
+export default function MailInbox({ customerId = '', customers = [], canEdit = false, onChanged, autoRun = false, collapsible = false }) {
+  const [data, setData] = useState(null);
+  const [tab, setTab] = useState('review');
+  const [busy, setBusy] = useState('');
+  const [open, setOpen] = useState(!collapsible);
+  const [error, setError] = useState('');
+
+  const load = useCallback(() => api.getMailImport(customerId ? { customer_id: customerId } : {}).then(setData).catch(e => setError(errorMessage(e))), [customerId]);
+
+  useEffect(() => {
+    let live = true;
+    load();
+    if (autoRun && canEdit) {
+      api.autoMailImport().then(result => {
+        if (!live || !result) return;
+        load();
+        if (result.review || result.unmatched) { toast.success(`Mail import: ${result.review} new item${result.review === 1 ? '' : 's'} to review${result.unmatched ? `, ${result.unmatched} need a customer` : ''}.`); onChanged?.(); }
+      });
+    }
+    return () => { live = false; };
+  }, [load, autoRun, canEdit, onChanged]);
+
+  const act = async (key, fn, done) => {
+    setBusy(key); setError('');
+    try { const r = await fn(); if (done) toast.success(typeof done === 'function' ? done(r) : done); await load(); onChanged?.(); } catch (e) { setError(errorMessage(e)); } finally { setBusy(''); }
+  };
+  const importNow = () => act('run', () => api.runMailImport(60), r => `Checked ${r.checked} mail${r.checked === 1 ? '' : 's'}: ${r.review} imported, ${r.unmatched} need a customer.`);
+
+  const items = (data?.items || []).filter(i => (tab === 'undone' ? ['undone', 'ignored'].includes(i.status) : i.status === tab));
+  const counts = data?.counts || {};
+  const waiting = (counts.review || 0) + (counts.unmatched || 0);
+  const sync = data?.sync || {};
+
+  return <section className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
+    <header className="flex flex-wrap items-center gap-3 px-4 py-3">
+      <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => collapsible && setOpen(v => !v)} aria-expanded={open}>
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[#ffedd5] text-[#c2410c]"><Inbox className="h-4 w-4" /></span>
+        <span className="min-w-0">
+          <span className="flex items-center gap-2 text-sm font-semibold text-slate-100">Imported from mail{waiting > 0 && <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-600">{waiting} to check</span>}</span>
+          <span className="block truncate text-xs text-slate-500">{sync.mailbox ? `${sync.mailbox} · last checked ${ago(sync.last_run)}${sync.background ? ' · runs every 30 min' : ' · runs when you open Billing'}` : 'POs, BOQs, bills and approvals from Outlook are added here automatically for you to check.'}</span>
+        </span>
+        {collapsible && <ChevronDown className={`ml-auto h-4 w-4 text-slate-500 transition ${open ? 'rotate-180' : ''}`} />}
+      </button>
+      {canEdit && <div className="flex items-center gap-2">
+        {open && (counts.review || 0) > 1 && !customerId && <button type="button" className={btn} disabled={!!busy} onClick={() => window.confirm(`Approve all ${counts.review} imported items? Bills become recorded.`) && act('all', api.approveAllMailItems, r => `${r.approved} approved`)}><CheckCheck className="h-3.5 w-3.5" />Approve all</button>}
+        <button type="button" className={btn} disabled={!!busy} onClick={importNow}>{busy === 'run' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}{busy === 'run' ? 'Reading mail…' : 'Check mail now'}</button>
+      </div>}
+    </header>
+    {open && <>
+      {error && <p role="alert" className="mx-4 mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600">{error}</p>}
+      <nav role="tablist" className="flex gap-1 border-y border-slate-800 bg-slate-950/40 px-3 py-1.5">
+        {TABS.map(([k, label]) => {
+          const n = k === 'undone' ? (counts.undone || 0) + (counts.ignored || 0) : counts[k] || 0;
+          return <button key={k} role="tab" type="button" aria-selected={tab === k} onClick={() => setTab(k)} className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${tab === k ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>{label}<span className={`tabular-nums ${n && (k === 'review' || k === 'unmatched') ? 'text-amber-500' : 'text-slate-500'}`}>{n}</span></button>;
+        })}
+      </nav>
+      {!data ? <p className="px-4 py-6 text-sm text-slate-400" role="status">Loading…</p> : !items.length ? <div className="px-4 py-8 text-center">
+        <Mail className="mx-auto h-6 w-6 text-slate-500" />
+        <p className="mt-2 text-sm font-medium text-slate-200">{tab === 'review' ? 'Nothing waiting for review' : tab === 'unmatched' ? 'Every mail was matched to a customer' : 'Nothing here'}</p>
+        {tab === 'review' && !sync.last_run && <p className="mt-1 text-xs text-slate-500">Click “Check mail now” once. After that it runs on its own.</p>}
+      </div> : <ul className="divide-y divide-slate-800">
+        {items.map(item => {
+          const [Icon, cls, label] = KIND[item.kind] || KIND.po;
+          const link = recordLink(item);
+          return <li key={item.id} className="flex flex-wrap items-start gap-3 px-4 py-3">
+            <span className={`mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${cls}`}><Icon className="h-3 w-3" />{label}</span>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-slate-100">{item.title}</p>
+              <p className="mt-0.5 text-xs leading-5 text-slate-400">{item.detail}</p>
+              <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500">
+                <span>{day(item.mail_date)}</span><span>·</span><span className="truncate">{item.mail_from}</span><span>·</span><span className="max-w-[22rem] truncate">“{item.mail_subject}”</span>
+                {item.filename && <><span>·</span><span className="truncate">{item.filename}</span></>}
+                {!customerId && item.customer_name && <><span>·</span><span className="inline-flex items-center gap-1"><Building2 className="h-3 w-3" />{item.customer_name}</span></>}
+                {item.reviewed_by && <><span>·</span><span>{item.status} by {item.reviewed_by}</span></>}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {item.web_link && <a className={btn} href={item.web_link} target="_blank" rel="noreferrer noopener" title="Open the mail in Outlook"><ExternalLink className="h-3 w-3" />Mail</a>}
+              {link && item.status !== 'undone' && <Link className={btn} to={link} title="Open the record to check or correct it">Open &amp; edit</Link>}
+              {canEdit && item.status === 'review' && <button type="button" className={primary} disabled={!!busy} onClick={() => act(item.id, () => api.approveMailItem(item.id), 'Approved')}>{busy === item.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}Approve</button>}
+              {canEdit && ['review', 'approved'].includes(item.status) && <button type="button" className={btn} disabled={!!busy} onClick={() => window.confirm('Undo this import? What it created (PO, bill, files, new customer) is removed; your own edits to existing records stay.') && act(item.id, () => api.undoMailItem(item.id), 'Import undone')}><Undo2 className="h-3 w-3" />Undo</button>}
+              {canEdit && item.status === 'unmatched' && <><Assign item={item} customers={customers} onDone={() => { load(); onChanged?.(); }} /><button type="button" className={btn} disabled={!!busy} onClick={() => act(item.id, () => api.ignoreMailItem(item.id), 'Ignored')}><X className="h-3 w-3" />Ignore</button></>}
+              {canEdit && item.status === 'ignored' && <Assign item={item} customers={customers} onDone={() => { load(); onChanged?.(); }} />}
+            </div>
+          </li>;
+        })}
+      </ul>}
+    </>}
+  </section>;
+}

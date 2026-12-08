@@ -1,0 +1,148 @@
+import json
+
+import pytest
+
+from routers import billing as customer_routes, billing_ledger as ledger_routes, billing_mail_import as routes, billing_services as service_routes
+from services import billing_mail_import as importer
+from tests.test_billing_ledger import db  # noqa: F401  (fixture)
+
+USER = {'account_id': 1, 'user_id': 'one', 'actor_id': 1, 'email': 'a@b.c'}
+
+
+def msg(mid, subject, sender, date='2026-11-10', preview='', to='anuj@foetron.com'):
+    return {'id': mid, 'subject': subject, 'bodyPreview': preview, 'receivedDateTime': f'{date}T09:00:00Z', 'webLink': f'https://outlook/{mid}',
+            'from': {'emailAddress': {'name': sender.split('@')[0].title(), 'address': sender}}, 'toRecipients': [{'emailAddress': {'address': to}}]}
+
+
+class FakeGraph:
+    base = 'https://graph/me'
+
+    def __init__(self, with_files, plain=(), files=None):
+        self.with_files, self.plain, self.files = list(with_files), list(plain), files or {}
+
+    async def mailbox(self):
+        return 'anuj@foetron.com'
+
+    async def messages(self, since, attachments_only):
+        return self.with_files if attachments_only else self.with_files + self.plain
+
+    async def attachments(self, mid):
+        return [{'id': aid, 'name': name, 'size': len(data), 'isInline': False} for (m, aid), (name, data) in self.files.items() if m == mid]
+
+    async def attachment(self, mid, aid):
+        return self.files[(mid, aid)][1]
+
+    async def eml(self, mid):
+        return b'From: x\r\n\r\napproved'
+
+    async def _get(self, url, params=None):
+        mid = url.rsplit('/', 1)[-1]
+        return next(m for m in self.with_files if m['id'] == mid)
+
+
+@pytest.fixture
+def store(monkeypatch):
+    blobs = {}
+
+    async def upload(owner, customer, period, kind, filename, content):
+        path = f'{customer}/{kind}/{filename}'
+        blobs[path] = content
+        return {'id': path}
+
+    async def delete(owner, customer, path):
+        blobs.pop(path, None)
+
+    monkeypatch.setattr(importer.blob, 'upload', upload)
+    monkeypatch.setattr(importer.blob, 'delete', delete)
+    return blobs
+
+
+def reader(table):
+    """Pretend file reading: text and fields per filename."""
+    async def read_document(kind, content, extension, filename=''):
+        return table.get(filename, ('', {}))
+    return read_document
+
+
+def test_classify_and_match_helpers():
+    assert importer.classify('PO_4500012345.pdf', '') == 'po'
+    assert importer.classify('scan.pdf', 'BOQ for landing zone') == 'boq'
+    assert importer.classify('INV-106.pdf', 'PO 77') == 'invoice'
+    assert importer.classify('logo.png', 'hello') is None
+    customers = [{'id': 'c1', 'name': 'Acme Retail Pvt Ltd', 'contact_email': 'ravi@acmeretail.in'}, {'id': 'c2', 'name': 'Zenith Labs', 'contact_email': ''}]
+    assert importer.match_customer(customers, [], msg('m', 'x', 'meera@acmeretail.in'), '', 'foetron.com')[0]['id'] == 'c1'
+    assert importer.match_customer(customers, [], msg('m', 'PO from Zenith Labs', 'colleague@foetron.com'), '', 'foetron.com')[0]['id'] == 'c2'
+    assert importer.match_customer(customers, [{'customer_id': 'c2', 'po_number': 'PO-991'}], msg('m', 'fwd', 'x@foetron.com'), 'Ref PO-991', 'foetron.com')[0]['id'] == 'c2'
+    assert importer.match_customer(customers, [], msg('m', 'hi', 'x@gmail.com'), '', 'foetron.com') == (None, '')
+    assert importer.buyer_gstin('Supplier GSTIN 29ABCDE1234F1Z5\nBill To: Acme GSTIN: 27AAACA1234B1Z9') == '27AAACA1234B1Z9'
+
+
+@pytest.mark.asyncio
+async def test_run_creates_customer_po_boq_bill_and_approval_then_undo(db, store, monkeypatch):  # noqa: F811
+    existing = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme Retail Pvt Ltd', contact_email='ravi@acmeretail.in'), USER, db)
+    work = await ledger_routes.create_workload(existing['id'], ledger_routes.WorkloadInput(name='Prod'), USER, db)
+    monkeypatch.setattr(importer, 'read_document', reader({
+        'PO_4500012345.pdf': ('Purchase order', {'po_number': '4500012345', 'po_date': '2026-11-01', 'monthly_cost': '25000', 'name': 'Azure VMs', 'currency': 'INR'}),
+        'BOQ v3.xlsx': ('BOQ v3 for PO 4500012345', {'boq_ref': 'BOQ v3'}),
+        'Tax Invoice INV-106.pdf': ('Invoice date 05/11/2026', {'invoice_number': 'INV-106', 'net_amount': '25000.00', 'currency': 'INR'}),
+        'Purchase Order 88.pdf': ('Bill To: Zenith Labs GSTIN 27AAACZ1234B1Z9', {'po_number': 'ZL-88', 'customer_name': 'Zenith Labs Pvt Ltd'}),
+        'po.pdf': ('', {}),
+    }))
+    graph = FakeGraph(
+        [msg('m1', 'PO for Azure', 'ravi@acmeretail.in'), msg('m2', 'Updated BOQ', 'ravi@acmeretail.in'), msg('m3', 'Invoice for Nov', 'anuj@foetron.com', to='ravi@acmeretail.in'),
+         msg('m4', 'New order', 'buyer@zenithlabs.io'), msg('m5', 'PO', 'someone@gmail.com')],
+        plain=[msg('m6', 'Approved - go ahead with 4500012345', 'ravi@acmeretail.in')],
+        files={('m1', 'a1'): ('PO_4500012345.pdf', b'%PDF-po'), ('m2', 'a2'): ('BOQ v3.xlsx', b'boq'), ('m3', 'a3'): ('Tax Invoice INV-106.pdf', b'%PDF-inv'),
+               ('m4', 'a4'): ('Purchase Order 88.pdf', b'%PDF-zl'), ('m5', 'a5'): ('po.pdf', b'%PDF-x')})
+    result = await importer.run(db, 1, graph)
+    assert (result['review'], result['unmatched']) == (5, 1) and result['mailbox'] == 'anuj@foetron.com'
+
+    services = (await service_routes.list_services(existing['id'], USER, db))['items']
+    assert len(services) == 1
+    po = services[0]
+    assert (po['po_number'], po['monthly_cost'], po['workload_id'], po['boq_ref']) == ('4500012345', '25000', work['id'], 'BOQ v3')
+    assert sorted(f['kind'] for f in po['files']) == ['approval', 'boq', 'po']
+
+    entries = (await ledger_routes.ledger.customer_ledger(db, 1, existing['id']))['entries']
+    bill = next(e for e in entries if e['invoice_number'] == 'INV-106')
+    assert (bill['period'], bill['customer_amount'], bill['status'], bill['amount_basis']) == ('2026-11', '25000.00', 'needs_review', 'net')
+
+    zenith = next(c for c in (await customer_routes.customers(USER, db))['items'] if c['name'] == 'Zenith Labs Pvt Ltd')
+    assert (zenith['contact_email'], zenith['gstin']) == ('buyer@zenithlabs.io', '27AAACZ1234B1Z9')
+
+    listed = await routes.list_items('', '', USER, db)
+    assert listed['counts'] == {'review': 5, 'unmatched': 1} and listed['sync']['mailbox'] == 'anuj@foetron.com'
+
+    # Second run imports nothing new.
+    again = await importer.run(db, 1, graph)
+    assert again['review'] == 0 and again['unmatched'] == 0
+
+    # Approving a bill records it; undoing the new customer's PO removes the customer too.
+    bill_item = next(i for i in listed['items'] if i['kind'] == 'invoice')
+    await routes.approve(bill_item['id'], USER, db)
+    entries = (await ledger_routes.ledger.customer_ledger(db, 1, existing['id']))['entries']
+    assert next(e for e in entries if e['invoice_number'] == 'INV-106')['status'] == 'recorded'
+    zl_item = next(i for i in listed['items'] if i['customer_id'] == zenith['id'])
+    undone = await routes.undo(zl_item['id'], USER, db)
+    assert {'service', 'workload', 'customer'} <= set(undone['removed'])
+    assert not any(c['name'].startswith('Zenith') for c in (await customer_routes.customers(USER, db))['items'])
+
+    # Unmatched PO from a gmail sender: user picks the customer.
+    gm = next(i for i in listed['items'] if i['status'] == 'unmatched')
+    status = await importer.assign(db, 1, graph, gm, dict(existing))
+    assert status == 'review'
+    item = (await routes.list_items('review', existing['id'], USER, db))['items']
+    assert any(i['message_id'] == 'm5' for i in item)
+
+
+@pytest.mark.asyncio
+async def test_duplicate_bill_is_skipped(db, store, monkeypatch):  # noqa: F811
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme', contact_email='r@acme.in'), USER, db)
+    w = await ledger_routes.create_workload(c['id'], ledger_routes.WorkloadInput(name='Prod'), USER, db)
+    await ledger_routes.create_entry(w['id'], ledger_routes.EntryInput(period='2026-10', currency='INR', invoice_number='INV-1', customer_amount='10'), USER, db)
+    monkeypatch.setattr(importer, 'read_document', reader({'invoice INV-1.pdf': ('', {'invoice_number': 'INV-1', 'net_amount': '10'})}))
+    graph = FakeGraph([msg('m1', 'Invoice', 'r@acme.in')], files={('m1', 'a'): ('invoice INV-1.pdf', b'%PDF')})
+    result = await importer.run(db, 1, graph)
+    assert result['skipped'] == 1 and result['review'] == 0
+    row = await importer.ledger.one(db, 'SELECT status, created FROM billing_mail_items WHERE owner_id=1', ())
+    assert row['status'] == 'skipped' and json.loads(row['created']) == []
