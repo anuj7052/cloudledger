@@ -122,6 +122,9 @@ export default function BillingEntries() {
   const [toolsOpen, setToolsOpen] = useState(false);
   const [subMenu, setSubMenu] = useState(false);
   const [showPayment, setShowPayment] = useState(false);
+  // True while 'Amount received' still holds the billed amount we filled in;
+  // it then follows the billed amount until the user types their own figure.
+  const [recvAuto, setRecvAuto] = useState(false);
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('all');
   const fileRef = useRef(null);
@@ -194,6 +197,7 @@ export default function BillingEntries() {
     setForm(prev => ({ ...EMPTY, period: prev.period, currency: prev.currency, distributor: prev.distributor, amount_basis: prev.amount_basis === 'unspecified' ? 'net' : prev.amount_basis, is_extra: next === 'extra', is_cn: next === 'cn', charge_type: prev.charge_type, billing_type: prev.billing_type, reason: prev.reason }));
     setShowNotes(false);
     setShowPayment(false);
+    setRecvAuto(false);
     setError('');
   };
   const entries = useMemo(() => (ledger?.entries || []).filter(e => !e.archived).sort((a, b) => b.period.localeCompare(a.period)), [ledger]);
@@ -201,6 +205,13 @@ export default function BillingEntries() {
     ? entries.filter(e => e.workload_id === workloadId && e.period === form.period && e.id !== editingEntry?.id) : [];
   const profit = form.customer_amount !== '' && form.distributor_amount !== '' ? Number(form.customer_amount) - Number(form.distributor_amount) : null;
   const set = patch => setForm(prev => ({ ...prev, ...patch }));
+  const togglePayment = () => {
+    if (!showPayment && form.received_amount === '' && form.customer_amount !== '') {
+      set({ received_amount: form.customer_amount, received_on: form.received_on || new Date().toLocaleDateString('en-CA') });
+      setRecvAuto(true);
+    }
+    setShowPayment(!showPayment);
+  };
 
   const chooseCustomer = id => {
     setCustomerId(id);
@@ -297,6 +308,7 @@ export default function BillingEntries() {
     });
     setShowNotes(Boolean(entry.notes));
     setShowPayment(entry.received_amount != null || Boolean(entry.payment_status));
+    setRecvAuto(false);
     focusForm();
   };
   const editCn = cn => {
@@ -548,7 +560,7 @@ export default function BillingEntries() {
                       : <div><Label htmlFor="be-currency">Currency</Label><NativeSelect id="be-currency" className="mt-1.5" value={form.currency} onChange={e => set({ currency: e.target.value })}>{['INR', 'USD', 'EUR', 'GBP'].map(c => <option key={c}>{c}</option>)}</NativeSelect></div>}
                   </div>
                   <div className={`grid gap-3 ${mode === 'cn' ? 'grid-cols-1' : 'grid-cols-[minmax(0,1fr)_6rem]'}`}>
-                    <div><Label htmlFor="be-billed">{mode === 'cn' ? 'Credit note amount' : 'Our billing amount'}</Label><Input id="be-billed" className="mt-1.5 text-base font-semibold tabular-nums" type="number" step="0.01" inputMode="decimal" value={form.customer_amount} onChange={e => set({ customer_amount: e.target.value })} placeholder="0.00" /></div>
+                    <div><Label htmlFor="be-billed">{mode === 'cn' ? 'Credit note amount' : 'Our billing amount'}</Label><Input id="be-billed" className="mt-1.5 text-base font-semibold tabular-nums" type="number" step="0.01" inputMode="decimal" value={form.customer_amount} onChange={e => set({ customer_amount: e.target.value, ...(recvAuto && mode === 'entry' ? { received_amount: e.target.value } : {}) })} placeholder="0.00" /></div>
                     {mode !== 'cn' && <div><Label htmlFor="be-currency">Currency</Label><NativeSelect id="be-currency" className="mt-1.5" value={form.currency} onChange={e => set({ currency: e.target.value })}>{['INR', 'USD', 'EUR', 'GBP'].map(c => <option key={c}>{c}</option>)}</NativeSelect></div>}
                   </div>
                   {mode === 'entry' && <div><Label htmlFor="be-type">Bill type</Label><NativeSelect id="be-type" className="mt-1.5" value={form.billing_type} onChange={e => set({ billing_type: e.target.value })}>{BILLING_TYPES.map(t => <option key={t}>{t}</option>)}</NativeSelect></div>}
@@ -576,12 +588,12 @@ export default function BillingEntries() {
 
                 <Section step="3" title="Details" hint="Optional">
                   <div className="flex flex-wrap gap-2">
-                    {mode === 'entry' && <button type="button" onClick={() => setShowPayment(v => !v)} aria-expanded={showPayment} className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition ${showPayment || form.received_amount !== '' ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600' : 'border-slate-700 text-slate-300 hover:bg-slate-800'}`}><Wallet className="h-3.5 w-3.5" />{form.received_amount !== '' ? 'Payment recorded' : 'Payment received'}</button>}
+                    {mode === 'entry' && <button type="button" onClick={togglePayment} aria-expanded={showPayment} className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition ${showPayment || form.received_amount !== '' ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600' : 'border-slate-700 text-slate-300 hover:bg-slate-800'}`}><Wallet className="h-3.5 w-3.5" />{form.received_amount !== '' ? 'Payment recorded' : 'Payment received'}</button>}
                     <button type="button" onClick={() => setShowNotes(v => !v)} aria-expanded={showNotes} aria-controls="be-notes" className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition ${showNotes || form.notes ? 'border-amber-500/40 bg-amber-500/10 text-amber-600' : 'border-slate-700 text-slate-300 hover:bg-slate-800'}`}><StickyNote className="h-3.5 w-3.5" />{form.notes ? 'Notes added' : 'Add notes'}</button>
                   </div>
                   {mode === 'entry' && showPayment && <div className="space-y-3 rounded-lg border border-slate-800 p-3">
                     <div className="grid grid-cols-2 gap-3">
-                      <div><Label htmlFor="be-recv">Amount received</Label><Input id="be-recv" className="mt-1.5 tabular-nums" type="number" min="0" step="0.01" inputMode="decimal" value={form.received_amount} onChange={e => set({ received_amount: e.target.value })} placeholder="0.00" /></div>
+                      <div><div className="flex items-center justify-between gap-2"><Label htmlFor="be-recv">Amount received</Label>{form.customer_amount !== '' && form.received_amount !== form.customer_amount && <button type="button" className="text-[11px] font-semibold text-[#c2410c] hover:underline" onClick={() => { set({ received_amount: form.customer_amount, received_on: form.received_on || new Date().toLocaleDateString('en-CA') }); setRecvAuto(true); }}>Full amount</button>}</div><Input id="be-recv" className="mt-1.5 tabular-nums" type="number" min="0" step="0.01" inputMode="decimal" value={form.received_amount} onChange={e => { set({ received_amount: e.target.value }); setRecvAuto(false); }} placeholder="0.00" />{recvAuto && <p className="mt-1 text-[11px] text-slate-500">Filled with the billed amount. Change it if the customer paid less (e.g. TDS).</p>}</div>
                       <div><Label htmlFor="be-recv-on">Received on</Label><Input id="be-recv-on" className="mt-1.5" type="date" value={form.received_on} onChange={e => set({ received_on: e.target.value })} /></div>
                     </div>
                     <div><Label htmlFor="be-remark">Payment remark</Label><textarea id="be-remark" rows={2} maxLength={1000} value={form.payment_status} onChange={e => set({ payment_status: e.target.value })} placeholder="e.g. TDS deducted 2%, balance due next month" className={`mt-1.5 ${fieldBox}`} /></div>
