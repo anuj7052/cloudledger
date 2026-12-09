@@ -68,6 +68,13 @@ SCHEMAS = {
         amount_basis TEXT NOT NULL DEFAULT 'gross', created_by TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP)
     )""",
+    # Money received against an extra charge; several part payments are fine.
+    "billing_extra_payments": """CREATE TABLE IF NOT EXISTS billing_extra_payments (
+        id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id),
+        charge_id TEXT NOT NULL, amount TEXT NOT NULL, received_on TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT '', reference TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP)
+    )""",
     "billing_services": """CREATE TABLE IF NOT EXISTS billing_services (
         id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id),
         customer_id TEXT NOT NULL REFERENCES billing_customers(id),
@@ -178,6 +185,7 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_billing_service_notes ON billing_service_notes(owner_id,service_id)",
     "CREATE INDEX IF NOT EXISTS idx_billing_credit_owner ON billing_credit_notes(owner_id,customer_id,period)",
     "CREATE INDEX IF NOT EXISTS idx_billing_extra_owner ON billing_extra_charges(owner_id,customer_id,period)",
+    "CREATE INDEX IF NOT EXISTS idx_billing_extra_payments ON billing_extra_payments(owner_id,charge_id)",
     "CREATE INDEX IF NOT EXISTS idx_billing_workloads_owner ON billing_workloads(owner_id,customer_id)",
     "CREATE INDEX IF NOT EXISTS idx_billing_ledger_owner ON billing_ledger(owner_id,customer_id,period)",
     "CREATE INDEX IF NOT EXISTS idx_billing_ledger_workload_period ON billing_ledger(owner_id,workload_id,period)",
@@ -191,7 +199,8 @@ MIGRATIONS = {
     "billing_changes": {"reason": "TEXT NOT NULL DEFAULT ''"},
     "billing_ledger": {"distributor": "TEXT NOT NULL DEFAULT ''", "distributor_invoice": "TEXT NOT NULL DEFAULT ''", "billing_type": "TEXT NOT NULL DEFAULT 'Azure usage'", "received_amount": "TEXT", "received_on": "TEXT NOT NULL DEFAULT ''"},
     "billing_workloads": {"owner": "TEXT NOT NULL DEFAULT ''"},
-    "billing_extra_charges": {"distributor": "TEXT NOT NULL DEFAULT ''", "distributor_amount": "TEXT", "distributor_invoice": "TEXT NOT NULL DEFAULT ''", "notes": "TEXT NOT NULL DEFAULT ''"},
+    "billing_extra_charges": {"distributor": "TEXT NOT NULL DEFAULT ''", "distributor_amount": "TEXT", "distributor_invoice": "TEXT NOT NULL DEFAULT ''", "notes": "TEXT NOT NULL DEFAULT ''",
+                              "invoice_date": "TEXT NOT NULL DEFAULT ''", "due_date": "TEXT NOT NULL DEFAULT ''"},
     # CRM profile fields. Added columns only: existing customer rows keep every value.
     "billing_customers": {"phone": "TEXT NOT NULL DEFAULT ''", "gstin": "TEXT NOT NULL DEFAULT ''", "billing_address": "TEXT NOT NULL DEFAULT ''",
                           "account_manager": "TEXT NOT NULL DEFAULT ''", "status": "TEXT NOT NULL DEFAULT 'active'", "payment_terms": "TEXT NOT NULL DEFAULT ''",

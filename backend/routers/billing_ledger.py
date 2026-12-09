@@ -2,6 +2,7 @@ import io
 import json
 import unicodedata
 import uuid
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
@@ -11,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from auth.dependencies import get_current_user, require_workspace_admin
 from core.db import get_db
-from services import billing_blob as blob, billing_ledger as ledger
+from services import billing_blob as blob, billing_extra as extra, billing_ledger as ledger
 
 router = APIRouter(prefix='/api/billing', tags=['Azure Billing ledger'])
 
@@ -262,7 +263,8 @@ async def export_ledger_csv(customer_id: str = '', user=Depends(get_current_user
         rows = [list(r) for r in await cursor.fetchall()]
     xwhere = 'AND x.customer_id=?' if customer_id else ''
     async with db.execute(
-        "SELECT x.period, c.name, 'Extra: ' || x.charge_type || CASE WHEN x.description<>'' THEN ' - ' || x.description ELSE '' END, x.invoice_number, x.amount, x.distributor, x.distributor_invoice, x.distributor_amount, x.currency, x.amount_basis, NULL, '' "
+        "SELECT x.period, c.name, 'Extra: ' || x.charge_type || CASE WHEN x.description<>'' THEN ' - ' || x.description ELSE '' END, x.invoice_number, x.amount, x.distributor, x.distributor_invoice, x.distributor_amount, x.currency, x.amount_basis, "
+        "(SELECT CASE WHEN COUNT(*) THEN SUM(CAST(p.amount AS REAL)) END FROM billing_extra_payments p WHERE p.owner_id=x.owner_id AND p.charge_id=x.id), '' "
         f"FROM billing_extra_charges x JOIN billing_customers c ON c.id=x.customer_id WHERE x.owner_id=? {xwhere}", args,
     ) as cursor:
         rows += [list(r) for r in await cursor.fetchall()]
@@ -324,6 +326,7 @@ async def delete_permanently(kind: Literal['customer', 'workload', 'entry'], ent
             entry_ids = [row[0] for row in await cursor.fetchall()]
         async with db.execute('SELECT id FROM billing_workloads WHERE owner_id=? AND customer_id=?', (owner, entity_id)) as cursor:
             workload_ids = [row[0] for row in await cursor.fetchall()]
+        await db.execute('DELETE FROM billing_extra_payments WHERE owner_id=? AND charge_id IN (SELECT id FROM billing_extra_charges WHERE owner_id=? AND customer_id=?)', (owner, owner, entity_id))
         await db.execute('DELETE FROM billing_extra_charges WHERE owner_id=? AND customer_id=?', (owner, entity_id))
         await db.execute('DELETE FROM billing_combined_bills WHERE owner_id=? AND customer_id=?', (owner, entity_id))
         await db.execute('DELETE FROM billing_credit_notes WHERE owner_id=? AND customer_id=?', (owner, entity_id))
@@ -389,10 +392,55 @@ class ExtraChargeInput(BaseModel):
     distributor_amount: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4, allow_inf_nan=False)
     distributor_invoice: str = Field(default='', max_length=200)
     notes: str = Field(default='', max_length=4000)
+    invoice_date: date | None = None
+    due_date: date | None = None
+    # Optional: money already received when the charge is entered.
+    received_amount: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=4, allow_inf_nan=False)
+    received_on: date | None = None
+    payment_mode: Literal[extra.MODES] = 'Bank transfer'
+    payment_reference: str = Field(default='', max_length=200)
+
+
+class PaymentInput(BaseModel):
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=4, allow_inf_nan=False)
+    received_on: date
+    mode: Literal[extra.MODES] = 'Bank transfer'
+    reference: str = Field(default='', max_length=200)
+    note: str = Field(default='', max_length=1000)
+
+
+EXTRA_FIELDS = ('period', 'charge_type', 'description', 'invoice_number', 'amount', 'currency', 'amount_basis', 'distributor', 'distributor_amount', 'distributor_invoice', 'notes', 'invoice_date', 'due_date')
 
 
 def extra_output(row):
-    return {k: row[k] for k in ('id', 'customer_id', 'period', 'charge_type', 'description', 'invoice_number', 'amount', 'currency', 'amount_basis', 'distributor', 'distributor_amount', 'distributor_invoice', 'notes', 'created_at')}
+    return {k: row[k] for k in ('id', 'customer_id', 'period', 'charge_type', 'description', 'invoice_number', 'amount', 'currency', 'amount_basis', 'distributor', 'distributor_amount', 'distributor_invoice', 'notes', 'invoice_date', 'due_date', 'created_at')}
+
+
+def extra_values(body):
+    return {'period': body.period, 'charge_type': body.charge_type, 'description': body.description.strip(), 'invoice_number': body.invoice_number.strip(),
+            'amount': str(body.amount), 'currency': body.currency, 'amount_basis': body.amount_basis, 'distributor': body.distributor.strip(),
+            'distributor_amount': None if body.distributor_amount is None else str(body.distributor_amount), 'distributor_invoice': body.distributor_invoice.strip(),
+            'notes': body.notes.strip(), 'invoice_date': body.invoice_date.isoformat() if body.invoice_date else '', 'due_date': body.due_date.isoformat() if body.due_date else ''}
+
+
+async def extra_charge_for(db, owner, charge_id):
+    async with db.execute('SELECT * FROM billing_extra_charges WHERE owner_id=? AND id=?', (owner, charge_id)) as cursor:
+        row = await cursor.fetchone()
+    if not row:
+        raise HTTPException(404, 'Extra charge not found.')
+    return extra_output(row)
+
+
+async def extra_with_payments(db, owner, charge):
+    return extra.with_payments(charge, (await extra.payments_for(db, owner, [charge['id']]))[charge['id']])
+
+
+async def add_payment(db, owner, user, charge_id, amount, received_on, mode, reference, note=''):
+    key = str(uuid.uuid4())
+    await db.execute('INSERT INTO billing_extra_payments(id,owner_id,charge_id,amount,received_on,mode,reference,note,created_by) VALUES(?,?,?,?,?,?,?,?,?)',
+                     (key, owner, charge_id, str(amount), received_on.isoformat(), mode, reference.strip(), note.strip(), user['user_id']))
+    await ledger.audit(db, owner, user['user_id'], 'extra_charge', charge_id, 'payment', {}, {'amount': str(amount), 'received_on': received_on.isoformat(), 'mode': mode, 'reference': reference.strip()})
+    return key
 
 
 @router.get('/customers/{customer_id}/extra-charges')
@@ -400,20 +448,74 @@ async def list_extra_charges(customer_id: str, user=Depends(get_current_user), d
     owner = user['account_id']
     await ledger.get_entity(db, owner, 'customer', customer_id)
     async with db.execute('SELECT * FROM billing_extra_charges WHERE owner_id=? AND customer_id=? ORDER BY period DESC, created_at DESC', (owner, customer_id)) as cursor:
-        return {'items': [extra_output(r) for r in await cursor.fetchall()], 'types': list(EXTRA_TYPES)}
+        rows = [extra_output(r) for r in await cursor.fetchall()]
+    pays = await extra.payments_for(db, owner, [r['id'] for r in rows])
+    return {'items': [extra.with_payments(r, pays[r['id']]) for r in rows], 'types': list(EXTRA_TYPES), 'modes': list(extra.MODES)}
 
 
 @router.post('/customers/{customer_id}/extra-charges', status_code=201)
 async def create_extra_charge(customer_id: str, body: ExtraChargeInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
     owner = user['account_id']
     await active_customer(db, owner, customer_id)
+    if body.received_amount is not None and body.received_amount > body.amount:
+        raise HTTPException(422, 'The amount received is more than the charge.')
     key = str(uuid.uuid4())
-    await db.execute('INSERT INTO billing_extra_charges(id,owner_id,customer_id,period,charge_type,description,invoice_number,amount,currency,amount_basis,distributor,distributor_amount,distributor_invoice,notes,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                     (key, owner, customer_id, body.period, body.charge_type, body.description.strip(), body.invoice_number.strip(), str(body.amount), body.currency, body.amount_basis, body.distributor.strip(), None if body.distributor_amount is None else str(body.distributor_amount), body.distributor_invoice.strip(), body.notes.strip(), user['user_id']))
+    values = extra_values(body)
+    cols = list(values)
+    await db.execute(f"INSERT INTO billing_extra_charges(id,owner_id,customer_id,{','.join(cols)},created_by) VALUES(?,?,?,{','.join('?' * len(cols))},?)",
+                     (key, owner, customer_id, *values.values(), user['user_id']))
     await ledger.audit(db, owner, user['user_id'], 'extra_charge', key, 'create', {}, body.model_dump(mode='json'))
+    if body.received_amount is not None:
+        await add_payment(db, owner, user, key, body.received_amount, body.received_on or date.today(), body.payment_mode, body.payment_reference)
     await db.commit()
-    async with db.execute('SELECT * FROM billing_extra_charges WHERE id=?', (key,)) as cursor:
-        return extra_output(await cursor.fetchone())
+    return await extra_with_payments(db, owner, await extra_charge_for(db, owner, key))
+
+
+@router.get('/extra-charges/{charge_id}')
+async def get_extra_charge(charge_id: str, user=Depends(get_current_user), db=Depends(get_db)):
+    """One extra charge as an invoice: the customer it is billed to, its payments and its history."""
+    owner = user['account_id']
+    charge = await extra_with_payments(db, owner, await extra_charge_for(db, owner, charge_id))
+    customer = await ledger.get_entity(db, owner, 'customer', charge['customer_id'])
+    async with db.execute("SELECT action, before_json, after_json, actor, created_at FROM billing_changes WHERE owner_id=? AND entity_type='extra_charge' AND entity_id=? ORDER BY created_at DESC LIMIT 50", (owner, charge_id)) as cursor:
+        history = [dict(r) for r in await cursor.fetchall()]
+    keep = ('id', 'name', 'company', 'contact_email', 'phone', 'billing_address', 'gstin', 'payment_terms')
+    return {**charge, 'customer': {k: customer.get(k, '') for k in keep}, 'history': history, 'modes': list(extra.MODES), 'types': list(EXTRA_TYPES)}
+
+
+@router.put('/extra-charges/{charge_id}')
+async def update_extra_charge(charge_id: str, body: ExtraChargeInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    owner = user['account_id']
+    before = await extra_charge_for(db, owner, charge_id)
+    values = extra_values(body)
+    await db.execute(f"UPDATE billing_extra_charges SET {','.join(f'{k}=?' for k in values)} WHERE owner_id=? AND id=?", (*values.values(), owner, charge_id))
+    await ledger.audit(db, owner, user['user_id'], 'extra_charge', charge_id, 'update', {k: before[k] for k in values}, values)
+    await db.commit()
+    return await get_extra_charge(charge_id, user, db)
+
+
+@router.post('/extra-charges/{charge_id}/payments', status_code=201)
+async def record_payment(charge_id: str, body: PaymentInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    owner = user['account_id']
+    charge = await extra_with_payments(db, owner, await extra_charge_for(db, owner, charge_id))
+    if body.amount > Decimal(charge['balance']) + Decimal('0.005'):
+        raise HTTPException(422, f"Only {charge['currency']} {charge['balance']} is still due on this charge.")
+    await add_payment(db, owner, user, charge_id, body.amount, body.received_on, body.mode, body.reference, body.note)
+    await db.commit()
+    return await get_extra_charge(charge_id, user, db)
+
+
+@router.delete('/extra-charges/{charge_id}/payments/{payment_id}')
+async def delete_payment(charge_id: str, payment_id: str, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    owner = user['account_id']
+    await extra_charge_for(db, owner, charge_id)
+    row = await ledger.one(db, 'SELECT * FROM billing_extra_payments WHERE owner_id=? AND charge_id=? AND id=?', (owner, charge_id, payment_id))
+    if not row:
+        raise HTTPException(404, 'Payment not found.')
+    await db.execute('DELETE FROM billing_extra_payments WHERE owner_id=? AND id=?', (owner, payment_id))
+    await ledger.audit(db, owner, user['user_id'], 'extra_charge', charge_id, 'payment_delete', {'amount': row['amount'], 'received_on': row['received_on'], 'reference': row['reference']}, {})
+    await db.commit()
+    return await get_extra_charge(charge_id, user, db)
 
 
 @router.delete('/extra-charges/{charge_id}')
@@ -423,6 +525,7 @@ async def delete_extra_charge(charge_id: str, user=Depends(require_workspace_adm
         row = await cursor.fetchone()
     if not row:
         raise HTTPException(404, 'Extra charge not found.')
+    await db.execute('DELETE FROM billing_extra_payments WHERE owner_id=? AND charge_id=?', (owner, charge_id))
     await db.execute('DELETE FROM billing_extra_charges WHERE owner_id=? AND id=?', (owner, charge_id))
     await ledger.audit(db, owner, user['user_id'], 'extra_charge', charge_id, 'delete', extra_output(row), {})
     await db.commit()

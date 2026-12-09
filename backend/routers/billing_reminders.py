@@ -33,6 +33,18 @@ async def pending(db, owner, customer_id=''):
         args.append(customer_id)
     async with db.execute(sql + ' ORDER BY c.name, l.period', args) as cursor:
         rows = [dict(r) for r in await cursor.fetchall()]
+    # Extra charges (implementation, migration, ...) with money still due count too.
+    xsql = ("SELECT x.id,x.customer_id,x.period,x.invoice_number,x.amount AS customer_amount,x.charge_type,x.description,x.due_date,x.currency,c.name AS customer,c.contact_email, "
+            "(SELECT SUM(CAST(p.amount AS REAL)) FROM billing_extra_payments p WHERE p.owner_id=x.owner_id AND p.charge_id=x.id) AS received_amount "
+            "FROM billing_extra_charges x JOIN billing_customers c ON c.id=x.customer_id "
+            "WHERE x.owner_id=? AND NOT EXISTS (SELECT 1 FROM billing_archives a WHERE a.owner_id=x.owner_id AND a.entity_type='customer' AND a.entity_id=x.customer_id)")
+    async with db.execute(xsql + (' AND x.customer_id=?' if customer_id else ''), args) as cursor:
+        for r in await cursor.fetchall():
+            r = dict(r)
+            received = Decimal(str(r['received_amount'])) if r['received_amount'] is not None else ZERO
+            rows.append({**r, 'received_amount': f'{received:.2f}', 'workload': f"Extra · {r['charge_type']}" + (f" · {r['description']}" if r['description'] else ''),
+                         'payment_status': f"due {r['due_date']}" if r['due_date'] else '', 'extra_id': r['id']})
+    rows.sort(key=lambda r: ((r['customer'] or '').lower(), r['period']))
     customers = {}
     for r in rows:
         billed = Decimal(r['customer_amount'])
@@ -43,7 +55,7 @@ async def pending(db, owner, customer_id=''):
         c = customers.setdefault(r['customer_id'], {'customer_id': r['customer_id'], 'customer': r['customer'], 'email': r['contact_email'] or '', 'months': {}, 'total_due': ZERO, 'invoices': 0})
         m = c['months'].setdefault(r['period'], {'period': r['period'], 'billed': ZERO, 'received': ZERO, 'due': ZERO, 'invoices': []})
         m['billed'] += billed; m['received'] += received; m['due'] += due
-        m['invoices'].append({'invoice_number': r['invoice_number'], 'subscription': r['workload'], 'billed': f'{billed:.2f}', 'received': f'{received:.2f}', 'due': f'{due:.2f}', 'remark': r['payment_status']})
+        m['invoices'].append({'invoice_number': r['invoice_number'], 'subscription': r['workload'], 'billed': f'{billed:.2f}', 'received': f'{received:.2f}', 'due': f'{due:.2f}', 'remark': r['payment_status'], 'extra_id': r.get('extra_id', '')})
         c['total_due'] += due; c['invoices'] += 1
     out = []
     for c in sorted(customers.values(), key=lambda x: -x['total_due']):

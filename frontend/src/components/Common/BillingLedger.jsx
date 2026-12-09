@@ -7,6 +7,8 @@ import { errorMessage } from '../../utils/apiError';
 import { billingMonth, billingMoney } from '../../utils/billingPresentation';
 import { BillingNotice } from '../billing-ui/workspace';
 import Modal from './Modal';
+import ExtraChargeInvoice from './ExtraChargeInvoice';
+import { PAYMENT_STATE_STYLE } from '../../utils/extraCharge';
 
 /*
  * Customer profile → Monthly billing.
@@ -113,7 +115,7 @@ function unify(data, extras, credits) {
       billed: r.customer_amount == null ? null : Number(r.customer_amount), cost: r.distributor_amount == null ? null : Number(r.distributor_amount), credit: 0,
       received: r.received_amount == null ? null : Number(r.received_amount), text: `${r.workload} ${r.invoice_number} ${r.payment_status} ${r.distributor || ''} ${r.distributor_invoice || ''} ${r.billing_type || ''} ${r.notes || ''}`, raw: r });
   }
-  for (const x of extras) rows.push({ kind: 'extra', id: x.id, period: x.period, currency: x.currency || 'INR', sub: '', distributor: x.distributor || '', countable: true, pay: '', billed: Number(x.amount || 0), cost: x.distributor_amount == null ? 0 : Number(x.distributor_amount), credit: 0, received: null, text: `${x.charge_type} ${x.description} ${x.invoice_number} ${x.notes || ''} ${x.distributor || ''}`, raw: x });
+  for (const x of extras) rows.push({ kind: 'extra', id: x.id, period: x.period, currency: x.currency || 'INR', sub: '', distributor: x.distributor || '', countable: true, pay: x.payment_state === 'paid' ? 'paid' : x.payment_state === 'partly_paid' ? 'partial' : 'unpaid', billed: Number(x.amount || 0), cost: x.distributor_amount == null ? 0 : Number(x.distributor_amount), credit: 0, received: x.received_amount == null ? null : Number(x.received_amount), text: `${x.charge_type} ${x.description} ${x.invoice_number} ${x.notes || ''} ${x.distributor || ''}`, raw: x });
   for (const c of credits) rows.push({ kind: 'cn', id: c.id, period: c.period, currency: c.currency || 'INR', sub: c.workload_id || '', distributor: c.distributor || '', countable: true, pay: '', billed: 0, cost: 0, credit: Number(c.amount || 0), received: null, text: `${c.cn_number} ${c.reason} ${c.distributor} ${c.notes || ''}`, raw: c });
   return rows;
 }
@@ -154,6 +156,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [extras, setExtras] = useState([]);
+  const [invoiceFor, setInvoiceFor] = useState('');
   const [credits, setCredits] = useState([]);
   const [detail, setDetail] = useState(null);
   // Filters
@@ -305,13 +308,14 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
                   {g.rows.map(r => {
                     if (r.kind === 'extra') {
                       const x = r.raw;
-                      return <tr key={`x-${x.id}`} className="border-b border-slate-800/60">
+                      return <tr key={`x-${x.id}`} className="cursor-pointer border-b border-slate-800/60 hover:bg-slate-800/40" onClick={() => setInvoiceFor(x.id)} title="Open invoice & payments">
                         <td className="max-w-[16rem] px-3 py-2"><p className="truncate"><span className="mr-1.5 rounded-full bg-[#ffedd5] px-2 py-0.5 text-[10px] font-semibold text-[#9a3412]">Extra · {x.charge_type}</span><span className="text-slate-300">{x.description}</span></p>{x.distributor && <p className="truncate text-[11px] text-slate-500">{x.distributor}</p>}</td>
                         <td className="px-3 py-2 text-slate-400">{x.invoice_number || '—'}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(x.amount, x.currency)}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{x.distributor_amount != null ? billingMoney(x.distributor_amount, x.currency) : '—'}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums text-emerald-500">{billingMoney(Number(x.amount) - Number(x.distributor_amount || 0), x.currency)}</td>
-                        <td className="px-3 py-2 text-right text-slate-600">—</td><td className="px-3 py-2"><span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600">Recorded</span></td><td />
+                        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{x.received_amount != null ? <span className="text-slate-100">{billingMoney(x.received_amount, x.currency)}</span> : <span className="text-slate-600">—</span>}{Number(x.balance) > 0.005 && <span className="block text-[11px] text-amber-500">due {billingMoney(x.balance, x.currency)}</span>}</td>
+                        <td className="px-3 py-2"><span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${PAYMENT_STATE_STYLE[x.payment_state] || 'bg-slate-800 text-slate-400'}`}>{x.payment_status || 'Recorded'}</span></td><td />
                       </tr>;
                     }
                     if (r.kind === 'cn') {
@@ -396,6 +400,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
       {history && <Modal title="Change history" icon={History} onClose={() => setHistory(null)}>
         {!history.items.length ? <p className="text-sm text-slate-400">No edits yet. These values are as first recorded.</p> : <ol className="space-y-2">{history.items.map(item => <li key={item.id}><details className="rounded-lg border border-slate-800 px-3 py-2 text-xs text-slate-400"><summary className="cursor-pointer"><span className="font-medium capitalize text-slate-200">{item.action}</span> · {item.created_at}</summary><pre className="mt-2 whitespace-pre-wrap break-all">{item.before_json}{'\n→\n'}{item.after_json}</pre></details></li>)}</ol>}
       </Modal>}
+      {invoiceFor && <ExtraChargeInvoice chargeId={invoiceFor} canEdit={canEdit} onClose={() => setInvoiceFor('')} onChanged={d => setExtras(list => list.map(x => (x.id === d.id ? { ...x, ...d } : x)))} />}
     </section>
   );
 }

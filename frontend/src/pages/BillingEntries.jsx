@@ -13,6 +13,8 @@ import {
 import Modal from '../components/Common/Modal';
 import { errorMessage } from '../utils/apiError';
 import CombinedBillForm from '../components/Common/CombinedBillForm';
+import ExtraChargeInvoice from '../components/Common/ExtraChargeInvoice';
+import { PAYMENT_STATE_STYLE } from '../utils/extraCharge';
 import { useCanAdminister } from '../hooks/useCanAdminister';
 import { BillingPage } from '../components/billing-ui/workspace';
 import { Avatar } from '../components/billing-ui/crm';
@@ -105,7 +107,7 @@ const TENANT = '__tenant__';
 const BILLING_TYPES = ['Azure usage', 'Monthly RI', 'One-time RI', 'Savings plan', 'Licence / subscription', 'Marketplace', 'Other'];
 const EXTRA_KINDS = ['Implementation', 'Migration', 'Consulting', 'Support', 'Licence', 'Training', 'Bandwidth', 'Other'];
 const CN_REASONS = ['Rate correction', 'RI / savings plan refund', 'Promotion / incentive', 'Over-billing', 'Cancellation', 'Other'];
-const EMPTY = { notes: '', is_cn: false, cn_number: '', cn_date: '', reason: 'Rate correction', is_extra: false, billing_type: 'Azure usage', charge_type: 'Implementation', description: '', period: thisMonth(), invoice_number: '', customer_amount: '', distributor: '', distributor_invoice: '', distributor_amount: '', received_amount: '', received_on: '', payment_status: '', currency: 'INR', amount_basis: 'net' };
+const EMPTY = { notes: '', is_cn: false, cn_number: '', cn_date: '', reason: 'Rate correction', is_extra: false, billing_type: 'Azure usage', charge_type: 'Implementation', description: '', period: thisMonth(), invoice_number: '', customer_amount: '', distributor: '', distributor_invoice: '', distributor_amount: '', received_amount: '', received_on: '', payment_status: '', currency: 'INR', amount_basis: 'net', invoice_date: '', due_date: '' };
 
 export default function BillingEntries() {
   const canEdit = useCanAdminister();
@@ -174,6 +176,7 @@ export default function BillingEntries() {
 
   const subscriptions = useMemo(() => (ledger?.workloads || []).filter(w => !w.archived), [ledger]);
   const [extras, setExtras] = useState(null);
+  const [invoiceFor, setInvoiceFor] = useState('');
   const [bills, setBills] = useState(null);
   const [credits, setCredits] = useState(null);
   const [editingBill, setEditingBill] = useState(null);
@@ -349,7 +352,8 @@ export default function BillingEntries() {
           period: form.period, charge_type: form.charge_type, description: form.description.trim(), invoice_number: form.invoice_number.trim(),
           amount: form.customer_amount, currency: form.currency, amount_basis: form.amount_basis === 'net' ? 'net' : 'gross',
           distributor: form.distributor.trim(), distributor_invoice: form.distributor_invoice.trim(), distributor_amount: form.distributor_amount === '' ? null : form.distributor_amount,
-          notes: form.notes.trim(),
+          notes: form.notes.trim(), invoice_date: form.invoice_date || null, due_date: form.due_date || null,
+          ...(Number(form.received_amount) > 0 ? { received_amount: form.received_amount, received_on: form.received_on || null, payment_reference: form.payment_status.trim().slice(0, 200) } : {}),
         });
         setExtras(list => [saved, ...(list || [])]);
         toast.success('Extra charge saved');
@@ -399,7 +403,7 @@ export default function BillingEntries() {
     const order = { entry: 0, bill: 1, extra: 2, cn: 3 };
     return [...map.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([period, list]) => ({ period, rows: list.sort((a, b) => order[a._kind] - order[b._kind] || subName(a.workload_id).localeCompare(subName(b.workload_id))) }));
   })();
-  const totals = allRows.reduce((t, r) => ({ billed: t.billed + billedOf(r), cost: t.cost + (r._kind === 'cn' ? 0 : costOf(r)), credit: t.credit + (r._kind === 'cn' ? Number(r.amount) || 0 : 0), due: t.due + (r._kind === 'entry' && r.customer_amount != null ? Math.max(Number(r.customer_amount) - Number(r.received_amount || 0), 0) : 0) }), { billed: 0, cost: 0, credit: 0, due: 0 });
+  const totals = allRows.reduce((t, r) => ({ billed: t.billed + billedOf(r), cost: t.cost + (r._kind === 'cn' ? 0 : costOf(r)), credit: t.credit + (r._kind === 'cn' ? Number(r.amount) || 0 : 0), due: t.due + (r._kind === 'entry' && r.customer_amount != null ? Math.max(Number(r.customer_amount) - Number(r.received_amount || 0), 0) : r._kind === 'extra' ? Number(r.balance || 0) : 0) }), { billed: 0, cost: 0, credit: 0, due: 0 });
   const counts = allRows.reduce((c, r) => ({ ...c, [r._kind]: (c[r._kind] || 0) + 1 }), {});
 
   const removeCn = async cn => {
@@ -440,6 +444,7 @@ export default function BillingEntries() {
     return <><span className={`mr-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold ${TYPE_BADGE.bill}`}>Tenant bill</span><span className="text-xs text-slate-400">{r.lines.map(l => l.type).join(' · ')}</span></>;
   };
   const openRow = r => {
+    if (r._kind === 'extra') { setInvoiceFor(r.id); return; }
     if (!canEdit) return;
     if (r._kind === 'entry') edit(r);
     else if (r._kind === 'cn') editCn(r);
@@ -548,6 +553,8 @@ export default function BillingEntries() {
                   {mode === 'extra' && <div className="grid grid-cols-2 gap-3">
                     <div><Label htmlFor="be-xtype">Type</Label><NativeSelect id="be-xtype" className="mt-1.5" value={form.charge_type} onChange={e => set({ charge_type: e.target.value })}>{EXTRA_KINDS.map(t => <option key={t}>{t}</option>)}</NativeSelect></div>
                     <div><Label htmlFor="be-xdesc">Description</Label><Input id="be-xdesc" className="mt-1.5" value={form.description} onChange={e => set({ description: e.target.value })} placeholder="e.g. Bandwidth charge" /></div>
+                    <div><Label htmlFor="be-xinv-date">Invoice date</Label><Input id="be-xinv-date" className="mt-1.5" type="date" value={form.invoice_date} onChange={e => set({ invoice_date: e.target.value })} /></div>
+                    <div><Label htmlFor="be-xdue">Payment due by</Label><Input id="be-xdue" className="mt-1.5" type="date" value={form.due_date} onChange={e => set({ due_date: e.target.value })} /></div>
                   </div>}
                   {mode === 'cn' && <div className="grid grid-cols-2 gap-3">
                     <div><Label htmlFor="be-cn-no">CN number</Label><Input id="be-cn-no" className="mt-1.5" value={form.cn_number} onChange={e => set({ cn_number: e.target.value })} placeholder="e.g. CN-2291" /></div>
@@ -588,15 +595,15 @@ export default function BillingEntries() {
 
                 <Section step="3" title="Details" hint="Optional">
                   <div className="flex flex-wrap gap-2">
-                    {mode === 'entry' && <button type="button" onClick={togglePayment} aria-expanded={showPayment} className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition ${showPayment || form.received_amount !== '' ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600' : 'border-slate-700 text-slate-300 hover:bg-slate-800'}`}><Wallet className="h-3.5 w-3.5" />{form.received_amount !== '' ? 'Payment recorded' : 'Payment received'}</button>}
+                    {(mode === 'entry' || mode === 'extra') && <button type="button" onClick={togglePayment} aria-expanded={showPayment} className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition ${showPayment || form.received_amount !== '' ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600' : 'border-slate-700 text-slate-300 hover:bg-slate-800'}`}><Wallet className="h-3.5 w-3.5" />{form.received_amount !== '' ? 'Payment recorded' : 'Payment received'}</button>}
                     <button type="button" onClick={() => setShowNotes(v => !v)} aria-expanded={showNotes} aria-controls="be-notes" className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition ${showNotes || form.notes ? 'border-amber-500/40 bg-amber-500/10 text-amber-600' : 'border-slate-700 text-slate-300 hover:bg-slate-800'}`}><StickyNote className="h-3.5 w-3.5" />{form.notes ? 'Notes added' : 'Add notes'}</button>
                   </div>
-                  {mode === 'entry' && showPayment && <div className="space-y-3 rounded-lg border border-slate-800 p-3">
+                  {(mode === 'entry' || mode === 'extra') && showPayment && <div className="space-y-3 rounded-lg border border-slate-800 p-3">
                     <div className="grid grid-cols-2 gap-3">
                       <div><div className="flex items-center justify-between gap-2"><Label htmlFor="be-recv">Amount received</Label>{form.customer_amount !== '' && form.received_amount !== form.customer_amount && <button type="button" className="text-[11px] font-semibold text-[#c2410c] hover:underline" onClick={() => { set({ received_amount: form.customer_amount, received_on: form.received_on || new Date().toLocaleDateString('en-CA') }); setRecvAuto(true); }}>Full amount</button>}</div><Input id="be-recv" className="mt-1.5 tabular-nums" type="number" min="0" step="0.01" inputMode="decimal" value={form.received_amount} onChange={e => { set({ received_amount: e.target.value }); setRecvAuto(false); }} placeholder="0.00" />{recvAuto && <p className="mt-1 text-[11px] text-slate-500">Filled with the billed amount. Change it if the customer paid less (e.g. TDS).</p>}</div>
                       <div><Label htmlFor="be-recv-on">Received on</Label><Input id="be-recv-on" className="mt-1.5" type="date" value={form.received_on} onChange={e => set({ received_on: e.target.value })} /></div>
                     </div>
-                    <div><Label htmlFor="be-remark">Payment remark</Label><textarea id="be-remark" rows={2} maxLength={1000} value={form.payment_status} onChange={e => set({ payment_status: e.target.value })} placeholder="e.g. TDS deducted 2%, balance due next month" className={`mt-1.5 ${fieldBox}`} /></div>
+                    <div><Label htmlFor="be-remark">{mode === 'extra' ? 'Payment reference (UTR / cheque no.)' : 'Payment remark'}</Label><textarea id="be-remark" rows={2} maxLength={1000} value={form.payment_status} onChange={e => set({ payment_status: e.target.value })} placeholder="e.g. TDS deducted 2%, balance due next month" className={`mt-1.5 ${fieldBox}`} /></div>
                     {form.customer_amount !== '' && form.received_amount !== '' && <p className="text-xs text-slate-400">Balance due: <span className={`font-semibold ${Number(form.customer_amount) - Number(form.received_amount) > 0 ? 'text-amber-500' : 'text-emerald-500'}`}>{money(Number(form.customer_amount) - Number(form.received_amount), form.currency)}</span></p>}
                   </div>}
                   {showNotes && <div>
@@ -670,18 +677,18 @@ export default function BillingEntries() {
                           const c = costOf(r);
                           const hasProfit = r._kind === 'cn' || (b && r.distributor_amount != null) || r._kind === 'extra';
                           return (
-                            <tr key={`${r._kind}-${r.id}`} onClick={() => openRow(r)} className={`group border-b border-slate-800/60 transition ${canEdit && r._kind !== 'extra' ? 'cursor-pointer hover:bg-slate-800/40' : ''} ${isActive(r) ? 'bg-sky-500/5 shadow-[inset_3px_0_0_#0ea5e9]' : ''}`}>
+                            <tr key={`${r._kind}-${r.id}`} onClick={() => openRow(r)} className={`group border-b border-slate-800/60 transition ${canEdit || r._kind === 'extra' ? 'cursor-pointer hover:bg-slate-800/40' : ''} ${isActive(r) ? 'bg-sky-500/5 shadow-[inset_3px_0_0_#0ea5e9]' : ''}`}>
                               <td className="max-w-[18rem] px-3 py-2.5"><div className="truncate">{rowSubject(r)}</div></td>
                               <td className="whitespace-nowrap px-3 py-2.5 text-slate-400">{(r._kind === 'cn' ? r.cn_number : r.invoice_number) || '—'}</td>
                               <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-slate-100">{r._kind === 'cn' ? '—' : money(b, r.currency)}</td>
                               <td className="max-w-[10rem] truncate px-3 py-2.5 text-slate-300" title={r.distributor_invoice || ''}>{r.distributor || '—'}{r.distributor_invoice && <span className="block truncate text-[11px] text-slate-500">{r.distributor_invoice}</span>}</td>
                               <td className={`whitespace-nowrap px-3 py-2.5 text-right tabular-nums ${r._kind === 'cn' ? 'text-violet-500' : 'text-slate-100'}`}>{r._kind === 'cn' ? `− ${money(r.amount, r.currency)}` : r.distributor_amount != null ? money(c, r.currency) : '—'}</td>
                               <td className={`whitespace-nowrap px-3 py-2.5 text-right font-semibold tabular-nums ${!hasProfit ? 'text-slate-500' : b - c >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{r._kind === 'cn' ? `+ ${money(r.amount, r.currency)}` : hasProfit ? money(b - c, r.currency) : '—'}</td>
-                              <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{r.received_amount != null ? <><span className="text-slate-100">{money(r.received_amount, r.currency)}</span>{r._kind === 'entry' && r.customer_amount != null && Number(r.customer_amount) - Number(r.received_amount) > 0.005 && <span className="block text-[11px] text-amber-500">due {money(Number(r.customer_amount) - Number(r.received_amount), r.currency)}</span>}</> : <span className="text-slate-600">—</span>}</td>
+                              <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{r.received_amount != null ? <><span className="text-slate-100">{money(r.received_amount, r.currency)}</span>{r._kind === 'entry' && r.customer_amount != null && Number(r.customer_amount) - Number(r.received_amount) > 0.005 && <span className="block text-[11px] text-amber-500">due {money(Number(r.customer_amount) - Number(r.received_amount), r.currency)}</span>}{r._kind === 'extra' && Number(r.balance) > 0.005 && <span className="block text-[11px] text-amber-500">due {money(r.balance, r.currency)}</span>}</> : r._kind === 'extra' ? <span className="text-[11px] text-amber-500">due {money(r.balance, r.currency)}</span> : <span className="text-slate-600">—</span>}{r._kind === 'extra' && r.payment_state && <span className={`mt-0.5 inline-block rounded-full px-1.5 py-px text-[10px] font-semibold ${PAYMENT_STATE_STYLE[r.payment_state]}`}>{r.payment_status}</span>}</td>
                               <td className="px-2 py-1.5">{r._kind === 'bill' ? <span className="text-xs text-slate-600">—</span> : <NotesCell notes={r.notes} onOpen={() => setNotesFor(r)} />}</td>
                               <td className="whitespace-nowrap px-2 py-2.5 text-right">
                                 {canEdit && <span className="inline-flex gap-0.5 opacity-60 transition group-hover:opacity-100">
-                                  {r._kind !== 'extra' && <button type="button" aria-label="Edit" title="Edit" onClick={ev => { ev.stopPropagation(); openRow(r); }} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"><Pencil className="h-3.5 w-3.5" /></button>}
+                                  {<button type="button" aria-label={r._kind === 'extra' ? 'Open' : 'Edit'} title={r._kind === 'extra' ? 'Open invoice & payments' : 'Edit'} onClick={ev => { ev.stopPropagation(); openRow(r); }} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"><Pencil className="h-3.5 w-3.5" /></button>}
                                   <button type="button" aria-label="Delete" title="Delete" onClick={ev => { ev.stopPropagation(); deleteRow(r); }} className="rounded p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-400"><Trash2 className="h-3.5 w-3.5" /></button>
                                 </span>}
                               </td>
@@ -697,6 +704,7 @@ export default function BillingEntries() {
           </div>
         </div>
       )}
+      {invoiceFor && <ExtraChargeInvoice chargeId={invoiceFor} canEdit={canEdit} onClose={() => setInvoiceFor('')} onChanged={d => setExtras(list => (list || []).map(x => (x.id === d.id ? { ...x, ...d } : x)))} />}
       {notesFor && <NotesDialog
         title={notesFor._kind === 'cn' ? 'Credit note notes' : notesFor._kind === 'extra' ? 'Extra charge notes' : 'Bill notes'}
         subtitle={`${monthName(notesFor.period)} · ${notesFor._kind === 'cn' ? (notesFor.cn_number || notesFor.reason) : notesFor._kind === 'extra' ? notesFor.charge_type : `${subName(notesFor.workload_id)}${notesFor.invoice_number ? ` · ${notesFor.invoice_number}` : ''}`}`}
