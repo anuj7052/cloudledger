@@ -148,6 +148,16 @@ SCHEMAS = {
         name TEXT NOT NULL DEFAULT '', domain TEXT NOT NULL DEFAULT '',
         PRIMARY KEY(owner_id, customer_id, email)
     )""",
+    # Freshdesk tickets of linked customers, copied from the stored CRM snapshot for reports.
+    "billing_crm_tickets": """CREATE TABLE IF NOT EXISTS billing_crm_tickets (
+        owner_id INTEGER NOT NULL, customer_id TEXT NOT NULL, ticket_id INTEGER NOT NULL,
+        subject TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', status_code INTEGER,
+        priority TEXT NOT NULL DEFAULT '', priority_code INTEGER, type TEXT NOT NULL DEFAULT '',
+        requester TEXT NOT NULL DEFAULT '', opened_at TEXT NOT NULL DEFAULT '', resolved_at TEXT NOT NULL DEFAULT '',
+        first_response_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '',
+        synced_at TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY(owner_id, customer_id, ticket_id)
+    )""",
     "billing_mail_sync": """CREATE TABLE IF NOT EXISTS billing_mail_sync (
         owner_id INTEGER PRIMARY KEY REFERENCES users(id), mailbox TEXT NOT NULL DEFAULT '',
         last_run TEXT NOT NULL DEFAULT '', last_result TEXT NOT NULL DEFAULT '{}'

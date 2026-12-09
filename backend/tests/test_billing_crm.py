@@ -221,3 +221,55 @@ async def test_ticket_open_reply_note_update_create_only_for_own_tickets(db, fak
 
 def test_reply_text_is_escaped_not_html():
     assert crm.as_html('<script>x</script>\nthanks') == '&lt;script&gt;x&lt;/script&gt;<br>thanks'
+
+
+@pytest.mark.asyncio
+async def test_ticket_history_loaded_once_then_only_changes(db, fake):  # noqa: F811
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme Retail'), USER, db)
+    await routes.link(c['id'], routes.LinkInput(account_id='77'), USER, db)
+    snap = await crm.read_snapshot(1, c['id'])
+    assert snap['ticket_version'] == crm.TICKET_VERSION and snap['tickets_synced_at']
+    customer = await customer_routes.customer_for(db, 1, c['id'])
+    FakeFD.calls.clear()
+    # Even the daily full refresh of contacts/deals only asks Freshdesk for changed tickets.
+    again = await crm.sync(1, customer, full=True)
+    assert [x[2] for x in FakeFD.calls if x[0] == 'tickets'][0] is not None and 5 in [t['id'] for t in again['tickets']]
+    # A snapshot from before (no ticket_version) refetches the whole history.
+    old = {**again, 'ticket_version': 0}
+    await crm.write_snapshot(1, c['id'], old)
+    FakeFD.calls.clear()
+    await crm.sync(1, customer)
+    assert [x[2] for x in FakeFD.calls if x[0] == 'tickets'][0] is None
+    async with db.execute('SELECT ticket_id, status_code FROM billing_crm_tickets WHERE owner_id=1') as cur:
+        assert 5 in [r[0] for r in await cur.fetchall()]
+
+
+def test_shape_ticket_keeps_resolved_and_first_response_times():
+    t = crm.shape_ticket({'id': 1, 'status': 4, 'priority': 2, 'created_at': '2026-04-01T04:00:00Z',
+                          'stats': {'resolved_at': '2026-04-02T04:00:00Z', 'first_responded_at': '2026-04-01T05:00:00Z'}})
+    assert (t['opened_at'], t['resolved_at'], t['first_response_at']) == ('2026-04-01T04:00:00Z', '2026-04-02T04:00:00Z', '2026-04-01T05:00:00Z')
+    closed = crm.shape_ticket({'id': 2, 'status': 5, 'stats': {'closed_at': '2026-05-01T00:00:00Z'}})
+    assert closed['resolved_at'] == '2026-05-01T00:00:00Z'
+
+
+def test_ticket_report_counts_by_month_customer_priority():
+    from datetime import date
+    def row(i, cid, status, opened, resolved='', first='', prio=('Low', 1)):
+        return {'ticket_id': i, 'customer_id': cid, 'subject': f'T{i}', 'status': 'x', 'status_code': status, 'priority': prio[0], 'priority_code': prio[1],
+                'requester': '', 'opened_at': opened, 'resolved_at': resolved, 'first_response_at': first, 'url': ''}
+    rows = [
+        row(1, 'a', 4, '2026-04-05T10:00:00Z', '2026-04-06T10:00:00Z', '2026-04-05T12:00:00Z'),   # 24h, Apr
+        row(2, 'a', 5, '2026-03-30T10:00:00Z', '2026-04-01T10:00:00Z'),                           # opened before, resolved in range
+        row(3, 'b', 2, '2026-05-10T10:00:00Z', prio=('Urgent', 4)),                                # open
+        row(4, 'b', 4, '2026-05-31T20:00:00Z', '2026-06-02T20:00:00Z'),                            # IST: opened 1 Jun
+        row(5, 'b', 2, '2025-01-01T10:00:00Z'),                                                    # old but still open
+    ]
+    r = routes.ticket_report(rows, {'a': 'Acme', 'b': 'Beta'}, date(2026, 4, 1), date(2026, 6, 30), today=date(2026, 7, 1))
+    t = r['totals']
+    assert (t['created'], t['resolved'], t['open_now'], t['open_from_range']) == (3, 3, 2, 1)
+    assert t['avg_resolution_hours'] == 40.0 and t['resolved_within_24h_pct'] == 33 and t['avg_first_response_hours'] == 2.0
+    assert [(m['month'], m['created'], m['resolved']) for m in r['months']] == [('2026-04', 1, 2), ('2026-05', 1, 0), ('2026-06', 1, 1)]
+    assert [(c['name'], c['created'], c['resolved'], c['open_now']) for c in r['customers']] == [('Beta', 2, 1, 2), ('Acme', 1, 2, 0)]
+    assert r['priorities'][0]['priority'] == 'Urgent'
+    old = next(x for x in r['tickets'] if x['id'] == 5)
+    assert old['open_days'] == 546 and old['in_range'] is False

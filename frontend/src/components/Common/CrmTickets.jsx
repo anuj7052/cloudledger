@@ -21,7 +21,7 @@ const when = d => (d ? new Date(d.length === 10 ? `${d}T00:00:00` : d).toLocaleS
 const statusCls = s => (s === 'Open' ? 'bg-amber-500/10 text-amber-600' : s === 'Pending' ? 'bg-sky-500/10 text-sky-600' : 'bg-slate-800 text-slate-400');
 const prioCls = p => (p === 'Urgent' ? 'text-rose-500' : p === 'High' ? 'text-amber-600' : 'text-slate-400');
 
-function TicketDialog({ customerId, ticketId, canEdit, onClose, onChanged }) {
+export function TicketDialog({ customerId, ticketId, canEdit, onClose, onChanged }) {
   const [t, setT] = useState(null);
   const [error, setError] = useState('');
   const [text, setText] = useState('');

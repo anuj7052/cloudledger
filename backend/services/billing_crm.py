@@ -204,11 +204,20 @@ FD_DENIED = ('Freshdesk refused the API key: the key is valid but its Freshdesk 
 
 def shape_ticket(t):
     requester = t.get('requester') or {}
+    stats = t.get('stats') or {}
     return {'id': t['id'], 'subject': t.get('subject') or '', 'status': STATUS.get(t.get('status'), str(t.get('status'))), 'status_code': t.get('status'),
             'priority': PRIORITY.get(t.get('priority'), ''), 'priority_code': t.get('priority'), 'type': t.get('type') or '',
             'created_at': (t.get('created_at') or '')[:10], 'updated_at': t.get('updated_at') or '', 'due_by': (t.get('due_by') or '')[:10],
             'requester': requester.get('name') or requester.get('email') or '', 'requester_email': requester.get('email') or '',
-            'company_id': t.get('company_id'), 'url': f"{_host(settings.FRESHDESK_DOMAIN)}/a/tickets/{t['id']}"}
+            'company_id': t.get('company_id'), 'url': f"{_host(settings.FRESHDESK_DOMAIN)}/a/tickets/{t['id']}",
+            'opened_at': t.get('created_at') or '', 'resolved_at': stats.get('resolved_at') or stats.get('closed_at') or '',
+            'first_response_at': stats.get('first_responded_at') or ''}
+
+
+MAX_TICKET_PAGES = 300
+MAX_TICKETS = 50000
+# Bump when the stored ticket shape changes: the next sync refetches the full history.
+TICKET_VERSION = 2
 
 
 class Freshdesk:
@@ -257,8 +266,8 @@ class Freshdesk:
         out = {}
         queries = [{'company_id': cid} for cid in company_ids] or [{'email': e} for e in emails[:5]]
         for q in queries:
-            for page in range(1, 11):
-                rows = await self.call('GET', '/tickets', params={**q, 'updated_since': since or '2015-01-01T00:00:00Z', 'order_by': 'updated_at', 'order_type': 'desc', 'per_page': 100, 'page': page, 'include': 'requester'})
+            for page in range(1, MAX_TICKET_PAGES + 1):  # Freshdesk serves at most 300 pages per query
+                rows = await self.call('GET', '/tickets', params={**q, 'updated_since': since or '2015-01-01T00:00:00Z', 'order_by': 'updated_at', 'order_type': 'desc', 'per_page': 100, 'page': page, 'include': 'requester,stats'})
                 for t in rows or []:
                     out[t['id']] = shape_ticket(t)
                 if len(rows or []) < 100:
@@ -266,7 +275,7 @@ class Freshdesk:
         return list(out.values())
 
     async def ticket(self, ticket_id):
-        t = await self.call('GET', f'/tickets/{int(ticket_id)}', params={'include': 'conversations,requester'})
+        t = await self.call('GET', f'/tickets/{int(ticket_id)}', params={'include': 'conversations,requester,stats'})
         convs = [{'id': c['id'], 'body': (c.get('body_text') or '')[:20000], 'from': c.get('from_email') or '', 'private': bool(c.get('private')),
                   'incoming': bool(c.get('incoming')), 'created_at': c.get('created_at') or '', 'source': c.get('source')} for c in t.get('conversations') or []]
         return {**shape_ticket(t), 'description': (t.get('description_text') or '')[:20000], 'conversations': convs, 'tags': t.get('tags') or [], 'cc_emails': t.get('cc_emails') or []}
@@ -385,11 +394,11 @@ async def sync(owner, customer, full=False):
     if not account_id:
         return None
     await ensure()
-    snap = None if full else await read_snapshot(owner, customer['id'])
+    snap = await read_snapshot(owner, customer['id'])
     if snap and snap.get('account', {}).get('id') != str(account_id):
         snap = None
     started = _now()
-    incremental = bool(snap) and _age_hours(snap.get('full_at')) < FULL_EVERY_HOURS
+    incremental = not full and bool(snap) and _age_hours(snap.get('full_at')) < FULL_EVERY_HOURS
     since = _minus(snap['synced_at'], 10) if incremental else None
     fs = Freshsales()
     try:
@@ -400,24 +409,34 @@ async def sync(owner, customer, full=False):
         contacts, deals = _merge(snap['contacts'], contacts), _merge(snap['deals'], deals)
     deals.sort(key=lambda d: d['created_at'], reverse=True)
     domains = _domains(account, contacts)
-    ticket_rows = snap.get('tickets', []) if incremental else []
+    # Tickets keep the whole history: once fully loaded, only changes are fetched
+    # (also on the daily full refresh of contacts and deals).
+    have_history = bool(snap) and snap.get('ticket_version') == TICKET_VERSION and bool(snap.get('tickets_synced_at'))
+    ticket_rows = snap.get('tickets', []) if have_history else []
+    ticket_since = _minus(snap['tickets_synced_at'], 10) if have_history else None
     company_ids = (snap or {}).get('company_ids') if incremental else None
     ticket_error = ''
+    tickets_synced_at = snap.get('tickets_synced_at', '') if have_history else ''
+    ticket_version = TICKET_VERSION if have_history else (snap or {}).get('ticket_version', 0)
     if fd_configured():
         fd = Freshdesk()
         try:
             if company_ids is None:
                 company_ids = await fd.companies_for(domains)
-            fresh = await fd.tickets(company_ids, [e for c in contacts for e in c['emails']], since)
+            fresh = await fd.tickets(company_ids, [e for c in contacts for e in c['emails']], ticket_since)
             ticket_rows = _merge(ticket_rows, fresh)
+            tickets_synced_at, ticket_version = started, TICKET_VERSION
         except HTTPException as e:
             ticket_error = e.detail
+            if not have_history:
+                ticket_rows = (snap or {}).get('tickets', [])
         finally:
             await fd.close()
     else:
         ticket_error = missing_message('Freshdesk')
     ticket_rows.sort(key=lambda t: t.get('updated_at') or '', reverse=True)
-    data = {'account': account, 'contacts': contacts, 'deals': deals, 'tickets': ticket_rows[:1000], 'tickets_error': ticket_error,
+    data = {'account': account, 'contacts': contacts, 'deals': deals, 'tickets': ticket_rows[:MAX_TICKETS], 'tickets_error': ticket_error,
+            'tickets_synced_at': tickets_synced_at, 'ticket_version': ticket_version,
             'company_ids': company_ids or [], 'domains': domains, 'synced_at': started,
             'full_at': snap.get('full_at') if incremental else started, 'mode': 'incremental' if incremental else 'full',
             'fetched_at': started}

@@ -1,7 +1,7 @@
 import {
   Activity, AlertTriangle, Boxes, ClipboardList, Cpu, FileCode, Gauge,
   GitCompareArrows, KeyRound, LayoutDashboard, Lightbulb, Network,
-  Plug, Scale,
+  LifeBuoy, Plug, Scale,
   ReceiptText, Search, Server, Settings, Shield, ShieldAlert, Trash2,
   TrendingUp, UserCog, Users, Wallet,
 } from 'lucide-react';
@@ -69,6 +69,10 @@ export const SECTIONS = [
       {
         to: '/azure-billing/pending', label: 'Pending', icon: Wallet,
         blurb: 'Unpaid amounts by customer and month; approve and send reminder mails.',
+      },
+      {
+        to: '/azure-billing/tickets', label: 'Tickets', icon: LifeBuoy,
+        blurb: 'Freshdesk tickets of your customers: created and resolved by month, rolling period or financial year.',
       },
       {
         to: '/azure-billing/settings', label: 'Settings', icon: Settings, settings: true,

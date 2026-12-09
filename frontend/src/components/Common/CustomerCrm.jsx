@@ -4,6 +4,7 @@ import { Briefcase, Building2, CheckCircle2, ExternalLink, Globe, Handshake, Lin
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
 import CrmTickets from './CrmTickets';
+import TicketReport from './TicketReport';
 
 /*
  * Customer profile → CRM. The Freshsales account linked to this billing
@@ -142,6 +143,7 @@ export default function CustomerCrm({ customer, canEdit, onCustomerChanged }) {
       </Section>
     </div>
 
+    <TicketReport customerId={customer.id} canEdit={canEdit} compact />
     <CrmTickets customerId={customer.id} tickets={data.tickets || []} error={data.tickets_error} contacts={data.contacts || []} canEdit={canEdit} onChanged={() => load()} />
     <p className="text-[11px] text-slate-500">Stored copy, updated every 30 minutes with only what changed ({data.mode === 'incremental' ? 'last update: changes only' : 'last update: full'}) · synced {ago(data.synced_at || data.fetched_at)} · only billing customers are kept.</p>
   </div>;

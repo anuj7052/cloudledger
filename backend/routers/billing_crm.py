@@ -6,6 +6,8 @@ snapshot instead of calling the CRM every time.
 """
 import asyncio
 import logging
+import statistics
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 import aiosqlite
@@ -55,6 +57,28 @@ async def save_contacts(db, owner, customer_id, data):
             await db.execute('INSERT INTO billing_crm_contacts(owner_id,customer_id,email,name,domain) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING',
                              (owner, customer_id, email[:254], c['name'][:200], crm.domain_of(email)))
     await db.execute('UPDATE billing_customers SET crm_name=?, crm_domains=? WHERE owner_id=? AND id=?', (data['account']['name'][:200], ','.join(data['domains'])[:1000], owner, customer_id))
+    await index_tickets(db, owner, customer_id, data)
+
+
+TICKET_COLUMNS = ('subject', 'status', 'status_code', 'priority', 'priority_code', 'type', 'requester', 'opened_at', 'resolved_at', 'first_response_at', 'updated_at', 'url')
+
+
+def _ticket_values(owner, customer_id, t, stamp):
+    row = {**t, 'opened_at': t.get('opened_at') or t.get('created_at') or ''}
+    return (owner, customer_id, int(t['id']), *[row.get(c) if c.endswith('_code') else str(row.get(c) or '')[:500] for c in TICKET_COLUMNS], stamp)
+
+
+async def index_tickets(db, owner, customer_id, data):
+    """Copy the snapshot's tickets into billing_crm_tickets (only when the snapshot changed)."""
+    stamp = data.get('tickets_synced_at') or data.get('synced_at') or ''
+    async with db.execute('SELECT synced_at FROM billing_crm_tickets WHERE owner_id=? AND customer_id=? LIMIT 1', (owner, customer_id)) as cursor:
+        row = await cursor.fetchone()
+    if row and row[0] == stamp and stamp:
+        return
+    await db.execute('DELETE FROM billing_crm_tickets WHERE owner_id=? AND customer_id=?', (owner, customer_id))
+    marks = ','.join('?' * (len(TICKET_COLUMNS) + 4))
+    await db.executemany(f"INSERT OR REPLACE INTO billing_crm_tickets(owner_id,customer_id,ticket_id,{','.join(TICKET_COLUMNS)},synced_at) VALUES({marks})",
+                         [_ticket_values(owner, customer_id, t, stamp) for t in data.get('tickets') or []])
 
 
 async def fill(db, owner, user, customer, data, fields, only_empty):
@@ -189,10 +213,24 @@ async def own_ticket(db, owner, customer_id, ticket_id):
     return customer, snap
 
 
-async def store_ticket(owner, customer, snap, ticket):
+async def store_ticket(owner, customer, snap, ticket, db=None):
+    before = next((t for t in snap['tickets'] if str(t['id']) == str(ticket['id'])), {})
+    row = {k: v for k, v in ticket.items() if k not in ('conversations', 'description', 'tags', 'cc_emails')}
+    # Freshdesk returns no stats on update: keep the known times; a ticket resolved here counts from now.
+    for key in ('resolved_at', 'first_response_at', 'opened_at'):
+        row[key] = row.get(key) or before.get(key) or ''
+    if row.get('status_code') in (4, 5) and not row['resolved_at']:
+        row['resolved_at'] = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    if row.get('status_code') not in (4, 5):
+        row['resolved_at'] = ''
     snap['tickets'] = [t for t in snap['tickets'] if str(t['id']) != str(ticket['id'])]
-    snap['tickets'].insert(0, {k: v for k, v in ticket.items() if k not in ('conversations', 'description', 'tags', 'cc_emails')})
+    snap['tickets'].insert(0, row)
     await crm.write_snapshot(owner, customer['id'], snap)
+    if db is not None:
+        stamp = snap.get('tickets_synced_at') or snap.get('synced_at') or ''
+        marks = ','.join('?' * (len(TICKET_COLUMNS) + 4))
+        await db.execute(f"INSERT OR REPLACE INTO billing_crm_tickets(owner_id,customer_id,ticket_id,{','.join(TICKET_COLUMNS)},synced_at) VALUES({marks})",
+                         _ticket_values(owner, customer['id'], row, stamp))
 
 
 async def with_fd(fn):
@@ -209,7 +247,8 @@ async def ticket(customer_id: str, ticket_id: int, user=Depends(get_current_user
     owner = user['account_id']
     customer, snap = await own_ticket(db, owner, customer_id, ticket_id)
     detail = await with_fd(lambda fd: fd.ticket(ticket_id))
-    await store_ticket(owner, customer, snap, detail)
+    await store_ticket(owner, customer, snap, detail, db)
+    await db.commit()
     return detail
 
 
@@ -242,7 +281,7 @@ async def update_ticket(customer_id: str, ticket_id: int, body: TicketUpdate, us
         raise HTTPException(422, 'Choose a status or priority to change.')
     before = next(t for t in snap['tickets'] if str(t['id']) == str(ticket_id))
     updated = await with_fd(lambda fd: fd.update(ticket_id, changes))
-    await store_ticket(owner, customer, snap, updated)
+    await store_ticket(owner, customer, snap, updated, db)
     await ledger.audit(db, owner, user['user_id'], 'crm_ticket', str(ticket_id), 'update', {k: before.get(k + '_code') for k in changes}, {**changes, 'customer_id': customer_id})
     await db.commit()
     return updated
@@ -257,13 +296,129 @@ async def create_ticket(customer_id: str, body: TicketCreate, user=Depends(requi
         raise HTTPException(422, 'Raise the ticket for one of this customer\'s contacts.')
     company = (snap.get('company_ids') or [None])[0]
     created = await with_fd(lambda fd: fd.create(body.email.lower(), body.subject.strip(), body.description, body.priority, body.status, company))
-    await store_ticket(owner, customer, snap, created)
+    await store_ticket(owner, customer, snap, created, db)
     await ledger.audit(db, owner, user['user_id'], 'crm_ticket', str(created['id']), 'create', {}, {'customer_id': customer_id, 'subject': body.subject[:200]})
     await db.commit()
     return created
 
 
 # ----------------------------------------------------- background sync
+
+IST = timedelta(hours=5, minutes=30)
+
+
+def _local(stamp):
+    """Freshdesk UTC time -> India date/time (months and days follow IST)."""
+    if not stamp:
+        return None
+    try:
+        return datetime.fromisoformat(stamp.replace('Z', '+00:00')).astimezone(timezone.utc).replace(tzinfo=None) + IST
+    except ValueError:
+        return None
+
+
+def _hours(a, b):
+    return round((b - a).total_seconds() / 3600, 1) if a and b and b >= a else None
+
+
+def _avg(values):
+    return round(sum(values) / len(values), 1) if values else None
+
+
+def _median(values):
+    return round(statistics.median(values), 1) if values else None
+
+
+def _months(start, end):
+    out, y, m = [], start.year, start.month
+    while (y, m) <= (end.year, end.month):
+        out.append(f'{y}-{m:02d}')
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def ticket_report(rows, names, start, end, today=None):
+    """Created / resolved counts and times for [start, end] (IST dates), plus open now."""
+    today = today or (datetime.now(timezone.utc).replace(tzinfo=None) + IST).date()
+    months = {m: {'month': m, 'created': 0, 'resolved': 0} for m in _months(start, end)}
+    per_customer, per_priority = {}, {}
+    created = resolved = open_now = open_in_range = within_24h = 0
+    resolution, first_response, listed = [], [], []
+    for r in rows:
+        opened, done, first = _local(r['opened_at']), _local(r['resolved_at']), _local(r['first_response_at'])
+        is_open = r['status_code'] not in (4, 5)
+        c = per_customer.setdefault(r['customer_id'], {'customer_id': r['customer_id'], 'name': names.get(r['customer_id'], ''), 'created': 0, 'resolved': 0, 'open_now': 0, 'hours': []})
+        p = per_priority.setdefault(r['priority'] or 'None', {'priority': r['priority'] or 'None', 'code': r['priority_code'] or 0, 'created': 0, 'resolved': 0, 'open_now': 0})
+        if is_open:
+            open_now += 1
+            c['open_now'] += 1
+            p['open_now'] += 1
+        made_in = opened is not None and start <= opened.date() <= end
+        done_in = not is_open and done is not None and start <= done.date() <= end
+        if made_in:
+            created += 1
+            c['created'] += 1
+            p['created'] += 1
+            months[opened.strftime('%Y-%m')]['created'] += 1
+            open_in_range += is_open
+            if (h := _hours(opened, first)) is not None:
+                first_response.append(h)
+        if done_in:
+            resolved += 1
+            c['resolved'] += 1
+            p['resolved'] += 1
+            months[done.strftime('%Y-%m')]['resolved'] += 1
+            if (h := _hours(opened, done)) is not None:
+                resolution.append(h)
+                c['hours'].append(h)
+                within_24h += h <= 24
+        if made_in or done_in or is_open:
+            age = (today - opened.date()).days if opened and is_open else None
+            listed.append({'id': r['ticket_id'], 'customer_id': r['customer_id'], 'customer': names.get(r['customer_id'], ''), 'subject': r['subject'],
+                           'status': r['status'], 'status_code': r['status_code'], 'priority': r['priority'], 'priority_code': r['priority_code'],
+                           'requester': r['requester'], 'opened_at': r['opened_at'], 'resolved_at': r['resolved_at'] if not is_open else '',
+                           'resolution_hours': _hours(opened, done) if not is_open else None, 'open_days': age, 'url': r['url'],
+                           'in_range': made_in or done_in})
+    customers = [{**{k: v for k, v in c.items() if k != 'hours'}, 'avg_resolution_hours': _avg(c['hours'])}
+                 for c in per_customer.values() if c['created'] or c['resolved'] or c['open_now']]
+    customers.sort(key=lambda c: (-c['created'], -c['resolved'], -c['open_now'], c['name']))
+    listed.sort(key=lambda t: t['opened_at'], reverse=True)
+    return {'start': start.isoformat(), 'end': end.isoformat(),
+            'totals': {'created': created, 'resolved': resolved, 'open_now': open_now, 'open_from_range': open_in_range,
+                       'avg_resolution_hours': _avg(resolution), 'median_resolution_hours': _median(resolution),
+                       'avg_first_response_hours': _avg(first_response),
+                       'resolved_within_24h_pct': round(100 * within_24h / len(resolution)) if resolution else None,
+                       'resolution_rate_pct': round(100 * resolved / created) if created else None},
+            'months': list(months.values()), 'customers': customers,
+            'priorities': sorted(per_priority.values(), key=lambda p: -(p['code'] or 0)),
+            'tickets': listed[:2000], 'tickets_total': len(listed)}
+
+
+@router.get('/crm/tickets/report')
+async def tickets_report(start: date, end: date, customer_id: str = '', user=Depends(get_current_user), db=Depends(get_db)):
+    """Ticket counts for a period: created, resolved, open now, resolution times; by month, customer and priority."""
+    if end < start:
+        raise HTTPException(422, 'The end date is before the start date.')
+    if (end - start).days > 366 * 10:
+        raise HTTPException(422, 'Choose a period of at most 10 years.')
+    owner = user['account_id']
+    args = [owner]
+    sql = 'SELECT * FROM billing_crm_tickets WHERE owner_id=?'
+    if customer_id:
+        await ledger.get_entity(db, owner, 'customer', customer_id)
+        sql, args = sql + ' AND customer_id=?', args + [customer_id]
+    async with db.execute(sql, args) as cursor:
+        rows = [dict(r) for r in await cursor.fetchall()]
+    async with db.execute("SELECT id, name, crm_account_id FROM billing_customers WHERE owner_id=?", (owner,)) as cursor:
+        customers = [dict(r) for r in await cursor.fetchall()]
+    async with db.execute('SELECT customer_id, MAX(synced_at) AS synced FROM billing_crm_tickets WHERE owner_id=? GROUP BY customer_id', (owner,)) as cursor:
+        synced = {r[0]: r[1] for r in await cursor.fetchall()}
+    report = ticket_report(rows, {c['id']: c['name'] for c in customers}, start, end)
+    linked = [c for c in customers if c['crm_account_id'] and (not customer_id or c['id'] == customer_id)]
+    report['sync'] = {'linked': len(linked), 'with_tickets': sum(1 for c in linked if c['id'] in synced),
+                      'last_synced': max(synced.values(), default=''), 'running': owner in _manual}
+    return report
+
 
 async def sync_all(db_path, owner=None, full=False):
     """Incremental sync of every linked billing customer (all workspaces, or one)."""
