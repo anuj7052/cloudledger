@@ -113,6 +113,7 @@ class Freshsales:
                 await asyncio.sleep(float(r.headers.get('Retry-After') or 2))
                 continue
             if r.status_code == 401:
+                crm_vault.expire()
                 raise HTTPException(502, 'Freshsales refused the API key. Check the freshsales-api-key secret in Key Vault.')
             if r.status_code == 403:
                 raise HTTPException(502, 'Freshsales does not allow this API key to read that record.')
@@ -232,10 +233,9 @@ class Freshdesk:
             if r.status_code == 429 and attempt == 0:
                 await asyncio.sleep(min(float(r.headers.get('Retry-After') or 2), 10))
                 continue
-            if r.status_code == 401:
-                raise HTTPException(502, 'Freshdesk refused the API key. Check the freshdesk-api-key secret in Key Vault.')
-            if r.status_code == 403:
-                raise HTTPException(502, FD_DENIED)
+            if r.status_code in (401, 403):
+                crm_vault.expire()  # a rotated key in Key Vault is picked up on the next call
+                raise HTTPException(502, 'Freshdesk refused the API key. Check the freshdesk-api-key secret in Key Vault.' if r.status_code == 401 else FD_DENIED)
             if r.status_code == 404:
                 raise HTTPException(404, 'That Freshdesk ticket was not found.')
             if r.status_code == 400:
@@ -257,7 +257,7 @@ class Freshdesk:
         out = {}
         queries = [{'company_id': cid} for cid in company_ids] or [{'email': e} for e in emails[:5]]
         for q in queries:
-            for page in range(1, 4):
+            for page in range(1, 11):
                 rows = await self.call('GET', '/tickets', params={**q, 'updated_since': since or '2015-01-01T00:00:00Z', 'order_by': 'updated_at', 'order_type': 'desc', 'per_page': 100, 'page': page, 'include': 'requester'})
                 for t in rows or []:
                     out[t['id']] = shape_ticket(t)
@@ -417,7 +417,7 @@ async def sync(owner, customer, full=False):
     else:
         ticket_error = missing_message('Freshdesk')
     ticket_rows.sort(key=lambda t: t.get('updated_at') or '', reverse=True)
-    data = {'account': account, 'contacts': contacts, 'deals': deals, 'tickets': ticket_rows[:500], 'tickets_error': ticket_error,
+    data = {'account': account, 'contacts': contacts, 'deals': deals, 'tickets': ticket_rows[:1000], 'tickets_error': ticket_error,
             'company_ids': company_ids or [], 'domains': domains, 'synced_at': started,
             'full_at': snap.get('full_at') if incremental else started, 'mode': 'incremental' if incremental else 'full',
             'fetched_at': started}

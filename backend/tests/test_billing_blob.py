@@ -47,3 +47,26 @@ async def test_storage_denial_does_not_expose_response_or_token():
     assert "test-token" not in exc.value.detail
     assert "internal detail" not in exc.value.detail
     assert exc.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_disk_files_move_to_blob_once_access_works(tmp_path, monkeypatch):
+    from services import billing_blob as b
+    monkeypatch.setattr(b.settings, 'BILLING_LOCAL_STORAGE_DIR', str(tmp_path))
+    monkeypatch.setattr(b, 'configured', lambda: True)
+    f = tmp_path / 'workspace-1' / 'customer-c1' / 'mail' / '2026-11-10-abc' / 'message.eml'
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b'mail')
+    sent = []
+
+    async def denied(client, method, path='', **kw):
+        raise b.HTTPException(503, 'denied')
+    monkeypatch.setattr(b, 'request', denied)
+    assert (await b.move_local_to_blob())['moved'] == 0 and f.exists()
+
+    async def ok(client, method, path='', **kw):
+        sent.append((method, path, kw['content']))
+    monkeypatch.setattr(b, 'request', ok)
+    result = await b.move_local_to_blob()
+    assert result == {'moved': 1, 'left': 0, 'blob': True} and not f.exists()
+    assert sent == [('PUT', 'workspace-1/customer-c1/mail/2026-11-10-abc/message.eml', b'mail')]

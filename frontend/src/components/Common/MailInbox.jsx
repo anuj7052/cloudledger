@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { Building2, CheckCheck, CheckCircle2, ChevronDown, ExternalLink, FileCheck2, FileSpreadsheet, Inbox, Loader2, Mail, Receipt, RefreshCw, Undo2, UserPlus, X } from 'lucide-react';
+import { Building2, CheckCheck, CheckCircle2, ChevronDown, Download, ExternalLink, FileCheck2, FileSpreadsheet, Inbox, Loader2, Mail, Receipt, RefreshCw, Undo2, UserPlus, X } from 'lucide-react';
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
+import { downloadBlob } from '../../utils/csv';
 
 /*
  * What the mail importer did on its own: POs, BOQs, bills and approvals read
@@ -127,6 +128,7 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
+              {(item.fields?.stored || []).map((f, i) => <button key={f.path} type="button" className={btn} title={`Saved copy in billing storage (${f.stored === 'app_disk' ? 'app disk, moves to Blob automatically' : 'Blob'})`} onClick={() => api.downloadMailItemFile(item.id, i).then(b => downloadBlob(b, f.name)).catch(e => toast.error(errorMessage(e)))}><Download className="h-3 w-3" />{f.name === 'message.eml' ? 'Saved mail' : 'File'}</button>)}
               {item.web_link && <a className={btn} href={item.web_link} target="_blank" rel="noreferrer noopener" title="Open the mail in Outlook"><ExternalLink className="h-3 w-3" />Mail</a>}
               {link && item.status !== 'undone' && <Link className={btn} to={link} title="Open the record to check or correct it">Open &amp; edit</Link>}
               {canEdit && item.status === 'review' && <button type="button" className={primary} disabled={!!busy} onClick={() => act(item.id, () => api.approveMailItem(item.id), 'Approved')}>{busy === item.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}Approve</button>}

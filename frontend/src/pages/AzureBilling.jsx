@@ -252,10 +252,11 @@ export default function AzureBilling() {
   const linkCrm = () => run(async () => {
     const r = await api.linkAllCrm();
     await load();
-    toast.success(`Freshsales: ${r.linked.length} customer${r.linked.length === 1 ? '' : 's'} linked${r.needs_choice.length ? `; ${r.needs_choice.length} need you to pick the account (open the customer → CRM)` : ''}${r.remaining ? `; run again for ${r.remaining} more` : ''}.`, { duration: 8000 });
+    const sync = await api.syncAllCrm(true).catch(() => null);
+    toast.success(`Freshsales: ${r.linked.length} customer${r.linked.length === 1 ? '' : 's'} linked${r.needs_choice.length ? `; ${r.needs_choice.length} need you to pick the account (open the customer → CRM)` : ''}${r.remaining ? `; run again for ${r.remaining} more` : ''}.${sync?.started ? ' Fetching contacts, deals and all tickets for every linked customer in the background.' : ''}`, { duration: 9000 });
   });
   const exportCsv = () => run(async () => saveFile(await api.exportBillingCustomersCsv(), 'customers.csv'));
-  return <BillingPage title="Customers" description="Your customer book: billing, profit, dues and credit notes for every account in one place." actions={settings.can_edit && <><button type="button" className={secondary} disabled={busy} onClick={linkCrm}><Handshake size={16} />Link CRM accounts</button><Link className={secondary} to="/azure-billing/mapping"><Link2 size={16} />Map Azure subscriptions</Link></>}>
+  return <BillingPage title="Customers" description="Your customer book: billing, profit, dues and credit notes for every account in one place." actions={settings.can_edit && <><button type="button" className={secondary} disabled={busy} onClick={linkCrm}><Handshake size={16} />Link &amp; sync CRM</button><Link className={secondary} to="/azure-billing/mapping"><Link2 size={16} />Map Azure subscriptions</Link></>}>
     {error && <BillingNotice error>{error}</BillingNotice>}{id && !customer && <BillingNotice error>That customer could not be found in this workspace.</BillingNotice>}
     {adding && settings.can_edit && <section className={panel}><h2 className="mb-5 text-lg font-semibold">New customer</h2><CompanyForm busy={busy} onCancel={() => setAdding(false)} onSave={async form => run(async () => { const created = await api.createBillingCustomer(form); await load(); setParams({ customer: created.id }); setAdding(false); })} /></section>}
     {importing && settings.can_edit && <LedgerImport onImported={load} />}

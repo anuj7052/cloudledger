@@ -93,3 +93,8 @@ async def load(force=False):
 
 def error():
     return _state['error']
+
+
+def expire():
+    """Force a fresh read from Key Vault on the next call (e.g. after a refused key)."""
+    _state['at'] = 0.0

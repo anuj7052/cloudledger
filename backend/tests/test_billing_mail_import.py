@@ -45,7 +45,7 @@ def store(monkeypatch):
     blobs = {}
 
     async def upload(owner, customer, period, kind, filename, content):
-        path = f'{customer}/{kind}/{filename}'
+        path = importer.blob.blob_path(owner, customer, period, kind, filename)
         blobs[path] = content
         return {'id': path}
 
@@ -112,6 +112,16 @@ async def test_run_creates_customer_po_boq_bill_and_approval_then_undo(db, store
 
     listed = await routes.list_items('', '', USER, db)
     assert listed['counts'] == {'review': 5, 'unmatched': 1} and listed['sync']['mailbox'] == 'anuj@foetron.com'
+
+    # Originals kept: every item has its attachment and the mail (.eml) in storage.
+    bill = next(i for i in listed['items'] if i['kind'] == 'invoice')
+    names = [f['name'] for f in bill['fields']['stored']]
+    assert names == ['Tax Invoice INV-106.pdf', 'message.eml'] and all(f['path'] in store for f in bill['fields']['stored'])
+    assert bill['fields']['stored'][0]['path'].startswith(f"workspace-1/customer-{existing['id']}/mail/2026-11-10-")
+    unmatched = next(i for i in listed['items'] if i['status'] == 'unmatched')
+    assert unmatched['fields']['stored'][0]['path'].startswith('workspace-1/customer-unassigned/mail/')
+    doc = await importer.ledger.one(db, 'SELECT * FROM billing_documents WHERE owner_id=1 AND customer_id=?', (existing['id'],))
+    assert (doc['invoice_number'], doc['status'], doc['drive_id'], doc['item_id']) == ('INV-106', 'needs_review', 'azure-blob', bill['fields']['stored'][0]['path'])
 
     # Second run imports nothing new.
     again = await importer.run(db, 1, graph)

@@ -437,6 +437,51 @@ async def apply(db, owner, message, kind, filename, content, text, fields, custo
 
 # -------------------------------------------------------------------- runs
 
+def _part(name):
+    return re.sub(r'[^A-Za-z0-9_.-]+', '_', name or 'file').strip('._')[:150] or 'file'
+
+
+async def archive(owner, customer_id, graph, message, filename, content, state):
+    """Keep the original mail (.eml) and the attachment in billing storage, under
+    the customer (or "unassigned"). Returns [{name, path, size}]."""
+    import hashlib
+    folder = f"{(message.get('receivedDateTime') or '')[:10] or 'undated'}-{hashlib.sha1(message['id'].encode()).hexdigest()[:12]}"
+    where = customer_id or 'unassigned'
+    stored = []
+    saved = await blob.upload(owner, where, 'mail', folder, _part(filename), content)
+    stored.append({'name': filename, 'path': saved['id'], 'size': len(content), 'stored': saved.get('stored', '')})
+    key = (message['id'], where)
+    if key not in state.setdefault('eml_saved', {}):
+        try:
+            eml = await graph.eml(message['id'])
+            saved_eml = await blob.upload(owner, where, 'mail', folder, 'message.eml', eml[:MAX_FILE])
+            state['eml_saved'][key] = {'name': 'message.eml', 'path': saved_eml['id'], 'size': len(eml), 'stored': saved_eml.get('stored', '')}
+        except HTTPException as err:
+            if err.status_code in (403, 429):
+                raise
+            state['eml_saved'][key] = None
+    if state['eml_saved'][key]:
+        stored.append(state['eml_saved'][key])
+    return stored
+
+
+async def bill_document(db, owner, customer_id, fields, filename, content, path, created):
+    """Show an imported bill under Bills & uploads (needs review), pointing at the archived file."""
+    import hashlib
+    kind = 'distributor' if fields.get('distributor') else 'customer'
+    digest = hashlib.sha256(content).hexdigest()
+    if await ledger.one(db, 'SELECT id FROM billing_documents WHERE owner_id=? AND customer_id=? AND kind=? AND sha256=?', (owner, customer_id, kind, digest)):
+        return None
+    key = str(uuid.uuid4())
+    await db.execute('INSERT INTO billing_documents(id,owner_id,customer_id,kind,period,filename,sha256,drive_id,item_id,web_url,uploaded_by,extraction,extraction_message,invoice_number,currency,net_amount) '
+                     'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                     (key, owner, customer_id, kind, fields.get('period') or date.today().isoformat()[:7], filename[:180], digest, 'azure-blob', path, '', ACTOR,
+                      json.dumps({'method': 'mail_import', 'suggestions': {k: fields.get(k) for k in ('invoice_number', 'net_amount', 'tax_amount', 'currency') if fields.get(k)}}),
+                      'Imported from mail. Check the amounts.', (fields.get('invoice_number') or '')[:200], fields.get('currency') or '', fields.get('net_amount')))
+    created.append({'type': 'document', 'id': key})
+    return key
+
+
 async def process_attachment(db, owner, graph, message, att, internal, state, customer=None):
     """Import one attachment. Returns the item status written, or None if skipped."""
     filename = safe_name(att.get('name'))
@@ -463,15 +508,20 @@ async def process_attachment(db, owner, graph, message, att, internal, state, cu
                 state['customers'].append(customer)
                 how = 'new customer from sender'
     if customer is None:
+        stored = await archive(owner, '', graph, message, filename, content, state)
         await record(db, owner, message, att['id'], kind, 'unmatched', '', f"{LABELS[kind]} {filename}: customer not found",
-                     f"Could not tell which customer this {LABELS[kind]} belongs to. Choose the customer to import it.", filename, {'attachment_id': att['id']})
+                     f"Could not tell which customer this {LABELS[kind]} belongs to. Choose the customer to import it.", filename, {'attachment_id': att['id'], 'stored': stored})
         return 'unmatched'
+    stored = await archive(owner, customer['id'], graph, message, filename, content, state)
     await enrich_customer(db, owner, customer, message, text, internal)
     result = await apply(db, owner, message, kind, filename, content, text, fields, customer, how, state, created)
     if result is None:
-        await record(db, owner, message, att['id'], kind, 'skipped', customer['id'], f'{LABELS[kind]} {filename}', 'Already recorded (same invoice number).', filename, {}, created)
+        await record(db, owner, message, att['id'], kind, 'skipped', customer['id'], f'{LABELS[kind]} {filename}', 'Already recorded (same invoice number).', filename, {'stored': stored}, created)
         return 'skipped'
     title, detail, fields = result
+    fields = {**fields, 'stored': stored}
+    if kind == 'invoice':
+        await bill_document(db, owner, customer['id'], fields, filename, content, stored[0]['path'], created)
     if any(c['type'] == 'customer' for c in created):
         detail = f"New customer “{customer['name']}” created. " + detail
     await record(db, owner, message, att['id'], kind, 'review', customer['id'], title, detail, filename, fields, created)
@@ -604,6 +654,9 @@ async def undo(db, owner, item):
             removed.append(kind)
         elif kind == 'entry':
             await db.execute('DELETE FROM billing_ledger WHERE owner_id=? AND id=?', (owner, key))
+            removed.append(kind)
+        elif kind == 'document':
+            await db.execute("DELETE FROM billing_documents WHERE owner_id=? AND id=? AND status='needs_review'", (owner, key))
             removed.append(kind)
         elif kind == 'workload':
             if not await ledger.one(db, 'SELECT id FROM billing_ledger WHERE owner_id=? AND workload_id=? UNION SELECT id FROM billing_services WHERE owner_id=? AND workload_id=?', (owner, key, owner, key)):

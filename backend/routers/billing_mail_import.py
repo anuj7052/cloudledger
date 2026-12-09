@@ -5,13 +5,16 @@ import logging
 from datetime import datetime, timezone
 
 import aiosqlite
+from urllib.parse import quote as _quote
+
 from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from auth.dependencies import get_current_user, require_workspace_admin
 from core.config import settings
 from core.db import get_db
-from services import billing_ledger as ledger, billing_mail_import as importer
+from services import billing_blob as blob, billing_ledger as ledger, billing_mail_import as importer
 
 router = APIRouter(prefix='/api/billing', tags=['Azure Billing mail import'])
 log = logging.getLogger('app')
@@ -75,6 +78,21 @@ async def run_import(body: RunInput | None = None, user=Depends(require_workspac
     finally:
         _running.discard(owner)
         await graph.close()
+
+
+@router.get('/mail-import/{item_id}/files/{index}')
+async def item_file(item_id: str, index: int, user=Depends(get_current_user), db=Depends(get_db)):
+    """The archived original mail (.eml) or attachment of an imported item."""
+    owner = user['account_id']
+    item = shaped(await item_for(db, owner, item_id))
+    files = item['fields'].get('stored') or []
+    if not 0 <= index < len(files):
+        raise HTTPException(404, 'File not found.')
+    path = files[index]['path']
+    folder = path.split('/')[1].removeprefix('customer-') if path.count('/') >= 2 else ''
+    content = await blob.download(owner, folder, path)
+    return Response(content, media_type='message/rfc822' if path.endswith('.eml') else 'application/octet-stream',
+                    headers={'Content-Disposition': f"attachment; filename*=UTF-8''{_quote(files[index]['name'], safe='')}", 'Cache-Control': 'no-store'})
 
 
 @router.post('/mail-import/{item_id}/approve')

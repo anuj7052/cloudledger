@@ -158,12 +158,15 @@ async def lifespan(app: FastAPI):
     backup_task = asyncio.create_task(backup.run_forever(settings.DB_PATH))
     mail_task = asyncio.create_task(billing_mail_import.run_forever(settings.DB_PATH))
     crm_task = asyncio.create_task(billing_crm.run_forever(settings.DB_PATH))
+    from services import billing_blob as _billing_blob
+    move_task = asyncio.create_task(_billing_blob.run_forever_move())
     try:
         yield
     finally:
         backup_task.cancel()
         mail_task.cancel()
         crm_task.cancel()
+        move_task.cancel()
 
 
 app = FastAPI(

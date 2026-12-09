@@ -200,3 +200,42 @@ async def delete(owner, customer, path):
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
+
+
+# ---- Move app-disk files into Blob once Blob access works ---------------
+
+async def move_local_to_blob(limit=500):
+    """Upload files that were kept on the app disk (Blob was denied) to the same
+    path in Blob, then remove the disk copy. Stops at the first refusal."""
+    if not configured():
+        return {'moved': 0, 'left': 0, 'blob': False}
+    root = local_root()
+    files = await asyncio.to_thread(lambda: [p for p in root.rglob('*') if p.is_file() and not p.name.endswith('.part')] if root.is_dir() else [])
+    moved = 0
+    async with httpx.AsyncClient(timeout=120) as client:
+        for path in files[:limit]:
+            rel = path.relative_to(root).as_posix()
+            try:
+                content = await asyncio.to_thread(path.read_bytes)
+                await request(client, "PUT", rel, headers={"x-ms-blob-type": "BlockBlob", "Content-Type": "application/octet-stream"}, content=content)
+            except HTTPException as exc:
+                if exc.status_code == 503:
+                    return {'moved': moved, 'left': len(files) - moved, 'blob': False}
+                continue
+            await asyncio.to_thread(path.unlink)
+            moved += 1
+    return {'moved': moved, 'left': max(0, len(files) - moved), 'blob': True}
+
+
+async def run_forever_move():
+    import logging
+    log = logging.getLogger("app")
+    await asyncio.sleep(120)
+    while True:
+        try:
+            result = await move_local_to_blob()
+            if result['moved']:
+                log.info("billing files moved to blob", extra=result)
+        except Exception:
+            log.exception("moving billing files to blob failed")
+        await asyncio.sleep(3600 if not _blob_usable() else 900)

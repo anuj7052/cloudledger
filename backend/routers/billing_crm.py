@@ -265,19 +265,22 @@ async def create_ticket(customer_id: str, body: TicketCreate, user=Depends(requi
 
 # ----------------------------------------------------- background sync
 
-async def sync_all(db_path):
-    """Incremental sync of every linked billing customer (all workspaces)."""
+async def sync_all(db_path, owner=None, full=False):
+    """Incremental sync of every linked billing customer (all workspaces, or one)."""
     await crm.ensure()
     if not crm.fs_configured():
         return 0
     done = 0
     async with aiosqlite.connect(db_path) as db:
         db.row_factory = aiosqlite.Row
-        async with db.execute("SELECT * FROM billing_customers WHERE crm_account_id<>''") as cursor:
+        sql, args = "SELECT * FROM billing_customers WHERE crm_account_id<>''", ()
+        if owner is not None:
+            sql, args = sql + ' AND owner_id=?', (owner,)
+        async with db.execute(sql, args) as cursor:
             customers = [dict(r) for r in await cursor.fetchall()]
         for customer in customers:
             try:
-                data = await crm.sync(customer['owner_id'], customer)
+                data = await crm.sync(customer['owner_id'], customer, full=full)
                 await save_contacts(db, customer['owner_id'], customer['id'], data)
                 await db.commit()
                 done += 1
@@ -285,6 +288,26 @@ async def sync_all(db_path):
                 log.exception('crm sync failed', extra={'customer': customer['id']})
             await asyncio.sleep(1)
     return done
+
+
+_manual = set()
+
+
+@router.post('/crm/sync-all', status_code=202)
+async def sync_now(full: bool = False, user=Depends(require_workspace_admin)):
+    """Start a sync of all linked customers of this workspace in the background."""
+    owner = user['account_id']
+    if owner in _manual:
+        return {'started': False, 'message': 'A CRM sync is already running.'}
+    _manual.add(owner)
+
+    async def go():
+        try:
+            await sync_all(settings.DB_PATH, owner, full)
+        finally:
+            _manual.discard(owner)
+    asyncio.create_task(go())
+    return {'started': True}
 
 
 async def run_forever(db_path):

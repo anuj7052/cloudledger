@@ -964,6 +964,8 @@ export const replyCrmTicket = (customerId, ticketId, body) => api.post(`${crmTic
 export const noteCrmTicket = (customerId, ticketId, body, isPrivate = true) => api.post(`${crmTicketPath(customerId, ticketId)}/note`, { body, private: isPrivate }, { timeout: 60000 }).then(r => r.data);
 export const updateCrmTicket = (customerId, ticketId, changes) => api.patch(crmTicketPath(customerId, ticketId), changes).then(r => r.data);
 export const createCrmTicket = (customerId, ticket) => api.post(crmTicketPath(customerId), ticket, { timeout: 60000 }).then(r => r.data);
+export const downloadMailItemFile = (id, index) => api.get(`/billing/mail-import/${encodeURIComponent(id)}/files/${index}`, { responseType: 'blob', timeout: 120000 }).then(r => r.data);
+export const syncAllCrm = (full = false) => api.post('/billing/crm/sync-all', {}, { params: full ? { full: true } : {} }).then(r => r.data);
 export const linkAllCrm = () => api.post('/billing/crm/link-all', {}, { timeout: 240000 }).then(r => r.data);
 export const getPoSource = () => api.get('/billing/po-source').then(r => r.data);
 export const browsePoSource = async params => api.get('/billing/po-source/items', { params, headers: await sharePointHeaders() }).then(r => r.data);
