@@ -60,19 +60,85 @@ async def list_items(status: str = '', customer_id: str = '', user=Depends(get_c
     sync = await ledger.one(db, 'SELECT * FROM billing_mail_sync WHERE owner_id=?', (owner,)) or {}
     async with db.execute('SELECT status, COUNT(*) AS n FROM billing_mail_items WHERE owner_id=? GROUP BY status', (owner,)) as cursor:
         counts = {r['status']: r['n'] for r in await cursor.fetchall()}
-    return {'items': items, 'counts': counts, 'sync': {'mailbox': sync.get('mailbox', ''), 'last_run': sync.get('last_run', ''), 'last_result': json.loads(sync.get('last_result') or '{}'),
-                                                       'background': background_enabled()}}
+    return {'items': items, 'counts': counts, 'sync': await sync_state(db, owner)}
+
+
+async def sync_state(db, owner):
+    sync = await ledger.one(db, 'SELECT * FROM billing_mail_sync WHERE owner_id=?', (owner,)) or {}
+    connected = bool(sync.get('connected')) and bool(sync.get('mailbox'))
+    return {'connected': connected, 'mailbox': sync.get('mailbox', '') if connected else '', 'connected_by': sync.get('connected_by', '') if connected else '',
+            'connected_at': sync.get('connected_at', '') if connected else '', 'last_run': sync.get('last_run', ''),
+            'last_result': json.loads(sync.get('last_result') or '{}'), 'background': background_enabled() and connected and await workspace_config.is_home(owner)}
+
+
+@router.get('/mail-import/status')
+async def mail_status(user=Depends(get_current_user), db=Depends(get_db)):
+    return await sync_state(db, user['account_id'])
+
+
+async def connected_graph(db, owner, mail_token):
+    """The signed-in person's mail, only when it is the mailbox this workspace connected."""
+    if not mail_token:
+        raise HTTPException(403, 'Connect Outlook to import from mail.')
+    state = await sync_state(db, owner)
+    if not state['connected']:
+        raise HTTPException(409, 'Mail is not connected for this workspace. Click Connect my mail first.')
+    graph = importer.GraphMail(mail_token)
+    try:
+        me = (await graph.mailbox()).lower()
+    except Exception:
+        await graph.close()
+        raise
+    if me != state['mailbox'].lower():
+        await graph.close()
+        raise HTTPException(409, f"Mail import is connected to {state['mailbox']}. Only that mailbox is read; to use yours, disconnect it and connect your mail.")
+    return graph
+
+
+@router.post('/mail-import/connect')
+async def connect_mail(user=Depends(require_workspace_admin), db=Depends(get_db), mail_token: str = Header(default='', alias='X-Billing-Mail-Token')):
+    """Start importing from the signed-in person's mailbox (their own Microsoft consent)."""
+    if not mail_token:
+        raise HTTPException(403, 'Allow Outlook access in the Microsoft window, then retry.')
+    owner = user['account_id']
+    graph = importer.GraphMail(mail_token)
+    try:
+        mailbox = (await graph.mailbox()).strip()
+    finally:
+        await graph.close()
+    if not mailbox:
+        raise HTTPException(422, 'Microsoft did not return a mailbox for this sign-in.')
+    before = await sync_state(db, owner)
+    now = datetime.now(timezone.utc).isoformat(timespec='seconds')
+    who = user.get('email') or user['user_id']
+    # Another mailbox starts its own history: its first run looks back 60 days.
+    reset = '' if before['mailbox'].lower() != mailbox.lower() else None
+    await db.execute('INSERT INTO billing_mail_sync(owner_id,mailbox,connected,connected_by,connected_at) VALUES(?,?,1,?,?) '
+                     'ON CONFLICT(owner_id) DO UPDATE SET mailbox=excluded.mailbox,connected=1,connected_by=excluded.connected_by,connected_at=excluded.connected_at'
+                     + (",last_run=''" if reset == '' else ''), (owner, mailbox[:254], who[:254], now))
+    await ledger.audit(db, owner, user['user_id'], 'mail_connection', 'outlook', 'connect', {'mailbox': before['mailbox']}, {'mailbox': mailbox})
+    await db.commit()
+    return await sync_state(db, owner)
+
+
+@router.post('/mail-import/disconnect')
+async def disconnect_mail(user=Depends(require_workspace_admin), db=Depends(get_db)):
+    """Stop reading mail. Items already imported (and their saved files) stay until you undo them."""
+    owner = user['account_id']
+    before = await sync_state(db, owner)
+    await db.execute("UPDATE billing_mail_sync SET connected=0 WHERE owner_id=?", (owner,))
+    await ledger.audit(db, owner, user['user_id'], 'mail_connection', 'outlook', 'disconnect', {'mailbox': before['mailbox']}, {})
+    await db.commit()
+    return await sync_state(db, owner)
 
 
 @router.post('/mail-import/run')
 async def run_import(body: RunInput | None = None, user=Depends(require_workspace_admin), db=Depends(get_db), mail_token: str = Header(default='', alias='X-Billing-Mail-Token')):
-    if not mail_token:
-        raise HTTPException(403, 'Connect Outlook to import from mail.')
     owner = user['account_id']
     if owner in _running:
         raise HTTPException(409, 'A mail import is already running. It will finish on its own.')
+    graph = await connected_graph(db, owner, mail_token)
     _running.add(owner)
-    graph = importer.GraphMail(mail_token)
     try:
         return await importer.run(db, owner, graph, (body or RunInput()).days)
     finally:
@@ -145,14 +211,12 @@ async def ignore(item_id: str, user=Depends(require_workspace_admin), db=Depends
 
 @router.post('/mail-import/{item_id}/assign')
 async def assign(item_id: str, body: AssignInput, user=Depends(require_workspace_admin), db=Depends(get_db), mail_token: str = Header(default='', alias='X-Billing-Mail-Token')):
-    if not mail_token:
-        raise HTTPException(403, 'Connect Outlook to import from mail.')
     owner = user['account_id']
     item = await item_for(db, owner, item_id)
     if item['status'] not in ('unmatched', 'ignored'):
         raise HTTPException(409, 'This item was already imported. Undo it first to import it for another customer.')
     customer = await ledger.get_entity(db, owner, 'customer', body.customer_id)
-    graph = importer.GraphMail(mail_token)
+    graph = await connected_graph(db, owner, mail_token)
     try:
         status = await importer.assign(db, owner, graph, item, dict(customer))
     finally:
@@ -171,7 +235,7 @@ async def sync_all(db_path):
     token = await importer.app_token(settings.BILLING_MAIL_TENANT_ID, settings.AZURE_CLIENT_ID, settings.AZURE_CLIENT_SECRET)
     async with aiosqlite.connect(db_path) as db:
         db.row_factory = aiosqlite.Row
-        async with db.execute("SELECT owner_id, mailbox FROM billing_mail_sync WHERE mailbox<>''") as cursor:
+        async with db.execute("SELECT owner_id, mailbox FROM billing_mail_sync WHERE mailbox<>'' AND connected=1") as cursor:
             boxes = [dict(r) for r in await cursor.fetchall()]
         for box in boxes:
             # The app token reads Foetron's tenant: only Foetron's own workspaces

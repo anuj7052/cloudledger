@@ -939,11 +939,19 @@ const MAIL_AUTO_KEY = 'billing-mail-auto-import';
 const MAIL_AUTO_MINUTES = 30;
 // Runs on its own when the billing pages open: silent token only (never a pop-up),
 // at most every 30 minutes per browser. Returns the run result, or null if skipped.
+export const getMailStatus = () => api.get('/billing/mail-import/status').then(r => r.data);
+// Connect: one Microsoft window asks for Outlook access (first time only), then this mailbox is imported from.
+export const connectMail = async () => api.post('/billing/mail-import/connect', {}, { headers: await mailHeaders(), timeout: 60000 }).then(r => r.data);
+export const disconnectMail = () => api.post('/billing/mail-import/disconnect').then(r => r.data);
 export async function autoMailImport() {
   const last = Number(localStorage.getItem(MAIL_AUTO_KEY) || 0);
   if (Date.now() - last < MAIL_AUTO_MINUTES * 60000) return null;
   const account = msalInstance.getActiveAccount() || msalInstance.getAllAccounts()[0];
   if (!account) return null;
+  // Only while mail is connected, and only from the browser of the person whose mailbox it is.
+  let status = null;
+  try { status = await getMailStatus(); } catch { return null; }
+  if (!status?.connected || status.mailbox.toLowerCase() !== String(account.username || '').toLowerCase()) return null;
   let token = '';
   try { token = (await msalInstance.acquireTokenSilent({ ...mailRequest, account })).accessToken; } catch { return null; }
   localStorage.setItem(MAIL_AUTO_KEY, String(Date.now()));

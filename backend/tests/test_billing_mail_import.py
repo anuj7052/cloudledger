@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from fastapi import HTTPException
 
 from routers import billing as customer_routes, billing_ledger as ledger_routes, billing_mail_import as routes, billing_services as service_routes
 from services import billing_mail_import as importer
@@ -156,3 +157,42 @@ async def test_duplicate_bill_is_skipped(db, store, monkeypatch):  # noqa: F811
     assert result['skipped'] == 1 and result['review'] == 0
     row = await importer.ledger.one(db, 'SELECT status, created FROM billing_mail_items WHERE owner_id=1', ())
     assert row['status'] == 'skipped' and json.loads(row['created']) == []
+
+
+@pytest.mark.asyncio
+async def test_mail_connects_and_disconnects_and_reads_only_the_connected_mailbox(db, monkeypatch):  # noqa: F811
+    boxes = {'tok-anuj': 'anuj@foetron.com', 'tok-ravi': 'ravi@foetron.com'}
+    runs = []
+
+    class Graph:
+        def __init__(self, token, mailbox=''):
+            self.token = token
+
+        async def mailbox(self):
+            return boxes[self.token]
+
+        async def close(self):
+            pass
+
+    async def fake_run(db, owner, graph, days=60, mailbox=''):
+        runs.append(graph.token)
+        return {'review': 0}
+    monkeypatch.setattr(importer, 'GraphMail', Graph)
+    monkeypatch.setattr(importer, 'run', fake_run)
+    admin = {**USER, 'can_administer': True}
+    assert not (await routes.mail_status(admin, db))['connected']
+    with pytest.raises(HTTPException) as err:
+        await routes.run_import(None, admin, db, 'tok-anuj')
+    assert err.value.status_code == 409 and 'not connected' in err.value.detail
+    state = await routes.connect_mail(admin, db, 'tok-anuj')
+    assert state['connected'] and state['mailbox'] == 'anuj@foetron.com'
+    await routes.run_import(None, admin, db, 'tok-anuj')
+    with pytest.raises(HTTPException) as err:  # someone else's sign-in never reads their mail into this workspace
+        await routes.run_import(None, admin, db, 'tok-ravi')
+    assert 'anuj@foetron.com' in err.value.detail and runs == ['tok-anuj']
+    state = await routes.disconnect_mail(admin, db)
+    assert not state['connected'] and state['mailbox'] == ''
+    with pytest.raises(HTTPException):
+        await routes.run_import(None, admin, db, 'tok-anuj')
+    async with db.execute("SELECT action FROM billing_changes WHERE owner_id=1 AND entity_type='mail_connection' ORDER BY created_at") as cur:
+        assert [r[0] for r in await cur.fetchall()] == ['connect', 'disconnect']

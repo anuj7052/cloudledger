@@ -196,6 +196,9 @@ MIGRATIONS = {
     "billing_customers": {"phone": "TEXT NOT NULL DEFAULT ''", "gstin": "TEXT NOT NULL DEFAULT ''", "billing_address": "TEXT NOT NULL DEFAULT ''",
                           "account_manager": "TEXT NOT NULL DEFAULT ''", "status": "TEXT NOT NULL DEFAULT 'active'", "payment_terms": "TEXT NOT NULL DEFAULT ''",
                           "crm_account_id": "TEXT NOT NULL DEFAULT ''", "crm_name": "TEXT NOT NULL DEFAULT ''", "crm_domains": "TEXT NOT NULL DEFAULT ''"},
+    # Mail import on/off. Rows that already exist (mail imported before this) stay connected;
+    # new workspaces get a row only when someone clicks Connect.
+    "billing_mail_sync": {"connected": "INTEGER NOT NULL DEFAULT 1", "connected_by": "TEXT NOT NULL DEFAULT ''", "connected_at": "TEXT NOT NULL DEFAULT ''"},
 }
 
 # Distributors offered by default; any other name typed in is remembered.

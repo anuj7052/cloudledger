@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
-import { CheckCircle2, Database, FileSearch, Handshake, LifeBuoy, Loader2, Lock, Mail, Plug, Share2, Trash2 } from 'lucide-react';
+import { CheckCircle2, Database, FileSearch, Handshake, Inbox, Link2, LifeBuoy, Loader2, Lock, Mail, Plug, Share2, Trash2, Unlink } from 'lucide-react';
 import { BillingPage, BillingSettingsTabs, billingInput } from '../components/billing-ui/workspace';
 import * as api from '../api/client';
 import { errorMessage } from '../utils/apiError';
@@ -90,6 +90,35 @@ function Section({ s, state, canEdit, onSaved }) {
   </div>;
 }
 
+function MailCard({ canEdit }) {
+  const [state, setState] = useState(null);
+  const [busy, setBusy] = useState('');
+  useEffect(() => { api.getMailStatus().then(setState).catch(() => setState({ connected: false })); }, []);
+  const run = async (key, fn, done) => {
+    setBusy(key);
+    try { const s = await fn(); setState(s); toast.success(done(s)); } catch (e) { toast.error(errorMessage(e), { duration: 8000 }); } finally { setBusy(''); }
+  };
+  const connect = () => run('connect', api.connectMail, s => `Mail connected: ${s.mailbox}. New POs, BOQs, bills and approvals appear under Customers → Imported from mail.`);
+  const disconnect = () => window.confirm(`Disconnect ${state.mailbox}? No more mail is read. Items already imported stay until you undo them.`)
+    && run('disconnect', api.disconnectMail, () => 'Mail disconnected. No more mail will be read.');
+  const btn = 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 text-xs font-medium text-slate-300 hover:border-[#ea580c] hover:text-[#c2410c] disabled:opacity-50';
+  return <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+    <div className="flex flex-wrap items-start gap-3">
+      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[#ffedd5] text-[#c2410c]"><Inbox className="h-4 w-4" /></span>
+      <div className="min-w-0 flex-1">
+        <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-100">Mail import (Outlook)<Badge source={state?.connected ? 'own' : 'none'} /></p>
+        <p className="mt-0.5 text-xs text-slate-400">Reads POs, BOQs, bills and approvals from one mailbox and queues them for your review. Only the connected mailbox is read, with its owner's own Microsoft sign-in.</p>
+        {state?.connected && <p className="mt-1 truncate text-xs text-slate-300">{state.mailbox}{state.connected_by && ` · connected by ${state.connected_by}`}</p>}
+      </div>
+      {canEdit && state && <div className="flex gap-1.5">
+        {state.connected
+          ? <button type="button" className={btn} disabled={!!busy} onClick={disconnect}>{busy === 'disconnect' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Unlink className="h-3 w-3" />}Disconnect</button>
+          : <button type="button" className={btn} disabled={!!busy} onClick={connect}>{busy === 'connect' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Link2 className="h-3 w-3" />}Connect my mail</button>}
+      </div>}
+    </div>
+  </div>;
+}
+
 export default function BillingConnections() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
@@ -100,8 +129,8 @@ export default function BillingConnections() {
     {!data && !error && <p className="flex items-center gap-2 text-sm text-slate-400"><Loader2 className="h-4 w-4 animate-spin" />Loading…</p>}
     {data && <>
       {data.unreadable && <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700">Saved keys could not be read (the server key changed). Connect them again.</p>}
-      <p className="text-xs text-slate-500">{data.home ? 'This is a Foetron workspace: anything you do not connect here uses Foetron\'s shared setup.' : 'Connect at least Storage before uploading files. Only workspace admins can change these.'}{' '}Mail is read with each person's own Microsoft sign-in.</p>
-      <div className="grid gap-3 lg:grid-cols-2">{SECTIONS.map(s => <Section key={s.key} s={s} state={data[s.key] || { source: 'none' }} canEdit={data.can_edit} onSaved={v => setData(d => ({ ...d, ...v }))} />)}</div>
+      <p className="text-xs text-slate-500">{data.home ? 'This is a Foetron workspace: anything you do not connect here uses Foetron\'s shared setup.' : 'Connect at least Storage before uploading files. Only workspace admins can change these.'}</p>
+      <div className="grid gap-3 lg:grid-cols-2"><MailCard canEdit={data.can_edit} />{SECTIONS.map(s => <Section key={s.key} s={s} state={data[s.key] || { source: 'none' }} canEdit={data.can_edit} onSaved={v => setData(d => ({ ...d, ...v }))} />)}</div>
     </>}
   </BillingPage>;
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { Building2, CheckCheck, CheckCircle2, ChevronDown, Download, ExternalLink, FileCheck2, FileSpreadsheet, Inbox, Loader2, Mail, Receipt, RefreshCw, Undo2, UserPlus, X } from 'lucide-react';
+import { Building2, CheckCheck, CheckCircle2, ChevronDown, Download, ExternalLink, Link2, Unlink, FileCheck2, FileSpreadsheet, Inbox, Loader2, Mail, Receipt, RefreshCw, Undo2, UserPlus, X } from 'lucide-react';
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
 import { downloadBlob } from '../../utils/csv';
@@ -78,6 +78,10 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
     try { const r = await fn(); if (done) toast.success(typeof done === 'function' ? done(r) : done); await load(); onChanged?.(); } catch (e) { setError(errorMessage(e)); } finally { setBusy(''); }
   };
   const importNow = () => act('run', () => api.runMailImport(60), r => `Checked ${r.checked} mail${r.checked === 1 ? '' : 's'}: ${r.review} imported, ${r.unmatched} need a customer.`);
+  const connect = () => act('connect', async () => { const s = await api.connectMail(); toast.success(`Mail connected: ${s.mailbox}. Reading the last 60 days…`); return api.runMailImport(60); },
+    r => `Checked ${r.checked} mail${r.checked === 1 ? '' : 's'}: ${r.review} imported, ${r.unmatched} need a customer.`);
+  const disconnect = () => window.confirm(`Disconnect ${data?.sync?.mailbox || 'mail'}? No more mail is read. Items already imported stay here until you undo them.`)
+    && act('disconnect', api.disconnectMail, 'Mail disconnected. No more mail will be read.');
 
   const items = (data?.items || []).filter(i => (tab === 'undone' ? ['undone', 'ignored'].includes(i.status) : i.status === tab));
   const counts = data?.counts || {};
@@ -90,13 +94,16 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
         <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[#ffedd5] text-[#c2410c]"><Inbox className="h-4 w-4" /></span>
         <span className="min-w-0">
           <span className="flex items-center gap-2 text-sm font-semibold text-slate-100">Imported from mail{waiting > 0 && <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-600">{waiting} to check</span>}</span>
-          <span className="block truncate text-xs text-slate-500">{sync.mailbox ? `${sync.mailbox} · last checked ${ago(sync.last_run)}${sync.background ? ' · runs every 30 min' : ' · runs when you open Billing'}` : 'POs, BOQs, bills and approvals from Outlook are added here automatically for you to check.'}</span>
+          <span className="block truncate text-xs text-slate-500">{sync.connected ? <><span className="font-medium text-emerald-600">Connected</span>{` · ${sync.mailbox} · last checked ${ago(sync.last_run)}${sync.background ? ' · runs every 30 min' : ' · runs when its owner opens Billing'}`}</> : data ? 'Mail is not connected. Connect your Outlook to add POs, BOQs, bills and approvals here automatically.' : ''}</span>
         </span>
         {collapsible && <ChevronDown className={`ml-auto h-4 w-4 text-slate-500 transition ${open ? 'rotate-180' : ''}`} />}
       </button>
       {canEdit && <div className="flex items-center gap-2">
         {open && (counts.review || 0) > 1 && !customerId && <button type="button" className={btn} disabled={!!busy} onClick={() => window.confirm(`Approve all ${counts.review} imported items? Bills become recorded.`) && act('all', api.approveAllMailItems, r => `${r.approved} approved`)}><CheckCheck className="h-3.5 w-3.5" />Approve all</button>}
-        <button type="button" className={btn} disabled={!!busy} onClick={importNow}>{busy === 'run' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}{busy === 'run' ? 'Reading mail…' : 'Check mail now'}</button>
+        {sync.connected && <button type="button" className={btn} disabled={!!busy} onClick={importNow}>{busy === 'run' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}{busy === 'run' ? 'Reading mail…' : 'Check mail now'}</button>}
+        {data && (sync.connected
+          ? <button type="button" className={btn} disabled={!!busy} onClick={disconnect} title="Stop reading this mailbox">{busy === 'disconnect' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Unlink className="h-3.5 w-3.5" />}Disconnect mail</button>
+          : <button type="button" className={primary} disabled={!!busy} onClick={connect} title="Read POs, BOQs, bills and approvals from your Outlook">{busy === 'connect' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Link2 className="h-3.5 w-3.5" />}{busy === 'connect' ? 'Connecting…' : 'Connect my mail'}</button>)}
       </div>}
     </header>
     {open && <>
@@ -110,7 +117,7 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
       {!data ? <p className="px-4 py-6 text-sm text-slate-400" role="status">Loading…</p> : !items.length ? <div className="px-4 py-8 text-center">
         <Mail className="mx-auto h-6 w-6 text-slate-500" />
         <p className="mt-2 text-sm font-medium text-slate-200">{tab === 'review' ? 'Nothing waiting for review' : tab === 'unmatched' ? 'Every mail was matched to a customer' : 'Nothing here'}</p>
-        {tab === 'review' && !sync.last_run && <p className="mt-1 text-xs text-slate-500">Click “Check mail now” once. After that it runs on its own.</p>}
+        {tab === 'review' && !sync.connected && <p className="mt-1 text-xs text-slate-500">Click “Connect my mail”. After that it runs on its own; disconnect any time.</p>}
       </div> : <ul className="divide-y divide-slate-800">
         {items.map(item => {
           const [Icon, cls, label] = KIND[item.kind] || KIND.po;
