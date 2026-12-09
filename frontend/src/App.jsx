@@ -12,6 +12,7 @@ import { useAppStore } from './store/useAppStore';
 import { useTheme } from './store/useTheme';
 import { useIsAuthenticated, useMsal } from '@azure/msal-react';
 import { clearSecurityCache } from './components/Security/securityData';
+import { clearUserData } from './utils/persistCache';
 import { fetchLatestFxRates } from './api/client';
 import { setRates, subscribeCurrency } from './utils/currency';
 
@@ -33,6 +34,7 @@ const BillingEntries = lazy(() => import('./pages/BillingEntries'));
 const BillingAudit = lazy(() => import('./pages/BillingAudit'));
 const BillingPending = lazy(() => import('./pages/BillingPending'));
 const BillingTickets = lazy(() => import('./pages/BillingTickets'));
+const BillingConnections = lazy(() => import('./pages/BillingConnections'));
 const Onboarding     = lazy(() => import('./pages/Onboarding'));
 const AccessIdentity     = lazy(() => import('./pages/AccessIdentity'));
 const NetworkVisualizer  = lazy(() => import('./pages/NetworkVisualizer'));
@@ -99,7 +101,7 @@ function AccountLoadFailed({ error, onRetry }) {
           Try again
         </button>
         <button
-          onClick={() => { clearSecurityCache(); instance.clearCache(); instance.logoutRedirect(); }}
+          onClick={() => { clearSecurityCache(); clearUserData(); instance.clearCache(); instance.logoutRedirect(); }}
           className="mt-3 w-full rounded-xl py-2 text-xs font-medium text-slate-500 transition hover:text-slate-300"
         >
           Sign out instead
@@ -143,7 +145,7 @@ function WorkspaceNotReady({ ownerEmail, onRetry }) {
             Check again
           </button>
           <button
-            onClick={() => { clearSecurityCache(); instance.clearCache(); instance.logoutRedirect(); }}
+            onClick={() => { clearSecurityCache(); clearUserData(); instance.clearCache(); instance.logoutRedirect(); }}
             className="flex-1 rounded-xl border border-slate-700 py-2.5 text-sm font-medium text-slate-300 transition hover:text-white"
           >
             Sign out
@@ -302,6 +304,7 @@ function AppShell() {
             <Route path="/azure-billing/audit" element={<BillingAudit />} />
             <Route path="/azure-billing/pending" element={<BillingPending />} />
             <Route path="/azure-billing/tickets" element={<BillingTickets />} />
+            <Route path="/azure-billing/connections" element={<BillingConnections />} />
             <Route path="/azure-billing/dashboard" element={<BillingDashboard />} />
             <Route path="/azure-billing/entries" element={<BillingEntries />} />
             {/* Commitments was removed; old links land on the Cost dashboard. */}

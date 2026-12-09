@@ -35,3 +35,12 @@ def _forget_cached_responses():
     response_cache.clear_memory()
     yield
     response_cache.clear_memory()
+
+
+@pytest.fixture(autouse=True)
+def _forget_workspace_settings():
+    """Workspace connections and the home-workspace answer are cached per process."""
+    from services import workspace_config
+    workspace_config.forget()
+    yield
+    workspace_config.forget()

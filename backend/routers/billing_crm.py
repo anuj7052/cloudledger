@@ -94,20 +94,19 @@ async def fill(db, owner, user, customer, data, fields, only_empty):
 
 @router.get('/crm/status')
 async def status(user=Depends(get_current_user)):
-    await crm.ensure()
-    return {'freshsales': crm.fs_configured(), 'freshdesk': crm.fd_configured(),
-            'message': '' if crm.fs_configured() else crm.missing_message('Freshsales'), 'vault': bool(crm.crm_vault.vault_url())}
+    c = await crm.creds(user['account_id'])
+    return {'freshsales': c.fs_ok, 'freshdesk': c.fd_ok, 'message': c.fs_message, 'freshdesk_message': c.fd_message, 'shared': c.shared}
 
 
 @router.get('/customers/{customer_id}/crm')
 async def customer_crm(customer_id: str, refresh: bool = False, user=Depends(get_current_user), db=Depends(get_db)):
     owner = user['account_id']
     customer = await ledger.get_entity(db, owner, 'customer', customer_id)
-    await crm.ensure()
-    if not crm.fs_configured():
-        return {'configured': False, 'message': crm.missing_message('Freshsales')}
+    c = await crm.creds(owner)
+    if not c.fs_ok:
+        return {'configured': False, 'message': c.fs_message}
     if not customer.get('crm_account_id'):
-        fs = crm.Freshsales()
+        fs = crm.Freshsales(c)
         try:
             return {'configured': True, 'linked': False, 'candidates': await crm.candidates(fs, customer)}
         finally:
@@ -120,8 +119,7 @@ async def customer_crm(customer_id: str, refresh: bool = False, user=Depends(get
 
 @router.get('/crm/search')
 async def search(q: str, user=Depends(require_workspace_admin)):
-    await crm.ensure()
-    fs = crm.Freshsales()
+    fs = crm.Freshsales(await crm.creds(user['account_id']))
     try:
         return {'items': await fs.search_accounts(q[:100])}
     finally:
@@ -179,8 +177,7 @@ async def link_all(user=Depends(require_workspace_admin), db=Depends(get_db)):
     async with db.execute("SELECT * FROM billing_customers WHERE owner_id=? AND crm_account_id='' ORDER BY name", (owner,)) as cursor:
         todo = [dict(r) for r in await cursor.fetchall()]
     linked, unsure = [], []
-    await crm.ensure()
-    fs = crm.Freshsales()
+    fs = crm.Freshsales(await crm.creds(owner))
     try:
         for customer in todo[:40]:
             found = await crm.candidates(fs, customer)
@@ -233,9 +230,8 @@ async def store_ticket(owner, customer, snap, ticket, db=None):
                          _ticket_values(owner, customer['id'], row, stamp))
 
 
-async def with_fd(fn):
-    await crm.ensure()
-    fd = crm.Freshdesk()
+async def with_fd(owner, fn):
+    fd = crm.Freshdesk(await crm.creds(owner))
     try:
         return await fn(fd)
     finally:
@@ -246,7 +242,7 @@ async def with_fd(fn):
 async def ticket(customer_id: str, ticket_id: int, user=Depends(get_current_user), db=Depends(get_db)):
     owner = user['account_id']
     customer, snap = await own_ticket(db, owner, customer_id, ticket_id)
-    detail = await with_fd(lambda fd: fd.ticket(ticket_id))
+    detail = await with_fd(owner, lambda fd: fd.ticket(ticket_id))
     await store_ticket(owner, customer, snap, detail, db)
     await db.commit()
     return detail
@@ -256,7 +252,7 @@ async def ticket(customer_id: str, ticket_id: int, user=Depends(get_current_user
 async def reply(customer_id: str, ticket_id: int, body: MessageInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
     owner = user['account_id']
     await own_ticket(db, owner, customer_id, ticket_id)
-    await with_fd(lambda fd: fd.reply(ticket_id, body.body))
+    await with_fd(owner, lambda fd: fd.reply(ticket_id, body.body))
     await ledger.audit(db, owner, user['user_id'], 'crm_ticket', str(ticket_id), 'reply', {}, {'customer_id': customer_id, 'chars': len(body.body)})
     await db.commit()
     return await ticket(customer_id, ticket_id, user, db)
@@ -266,7 +262,7 @@ async def reply(customer_id: str, ticket_id: int, body: MessageInput, user=Depen
 async def note(customer_id: str, ticket_id: int, body: MessageInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
     owner = user['account_id']
     await own_ticket(db, owner, customer_id, ticket_id)
-    await with_fd(lambda fd: fd.note(ticket_id, body.body, body.private))
+    await with_fd(owner, lambda fd: fd.note(ticket_id, body.body, body.private))
     await ledger.audit(db, owner, user['user_id'], 'crm_ticket', str(ticket_id), 'note', {}, {'customer_id': customer_id, 'private': body.private})
     await db.commit()
     return await ticket(customer_id, ticket_id, user, db)
@@ -280,7 +276,7 @@ async def update_ticket(customer_id: str, ticket_id: int, body: TicketUpdate, us
     if not changes:
         raise HTTPException(422, 'Choose a status or priority to change.')
     before = next(t for t in snap['tickets'] if str(t['id']) == str(ticket_id))
-    updated = await with_fd(lambda fd: fd.update(ticket_id, changes))
+    updated = await with_fd(owner, lambda fd: fd.update(ticket_id, changes))
     await store_ticket(owner, customer, snap, updated, db)
     await ledger.audit(db, owner, user['user_id'], 'crm_ticket', str(ticket_id), 'update', {k: before.get(k + '_code') for k in changes}, {**changes, 'customer_id': customer_id})
     await db.commit()
@@ -295,7 +291,7 @@ async def create_ticket(customer_id: str, body: TicketCreate, user=Depends(requi
     if body.email.lower() not in allowed:
         raise HTTPException(422, 'Raise the ticket for one of this customer\'s contacts.')
     company = (snap.get('company_ids') or [None])[0]
-    created = await with_fd(lambda fd: fd.create(body.email.lower(), body.subject.strip(), body.description, body.priority, body.status, company))
+    created = await with_fd(owner, lambda fd: fd.create(body.email.lower(), body.subject.strip(), body.description, body.priority, body.status, company))
     await store_ticket(owner, customer, snap, created, db)
     await ledger.audit(db, owner, user['user_id'], 'crm_ticket', str(created['id']), 'create', {}, {'customer_id': customer_id, 'subject': body.subject[:200]})
     await db.commit()
@@ -421,10 +417,8 @@ async def tickets_report(start: date, end: date, customer_id: str = '', user=Dep
 
 
 async def sync_all(db_path, owner=None, full=False):
-    """Incremental sync of every linked billing customer (all workspaces, or one)."""
-    await crm.ensure()
-    if not crm.fs_configured():
-        return 0
+    """Incremental sync of every linked billing customer (all workspaces, or one),
+    each with its own workspace's CRM keys; workspaces without keys are skipped."""
     done = 0
     async with aiosqlite.connect(db_path) as db:
         db.row_factory = aiosqlite.Row
@@ -433,7 +427,12 @@ async def sync_all(db_path, owner=None, full=False):
             sql, args = sql + ' AND owner_id=?', (owner,)
         async with db.execute(sql, args) as cursor:
             customers = [dict(r) for r in await cursor.fetchall()]
+        ready = {}
         for customer in customers:
+            if customer['owner_id'] not in ready:
+                ready[customer['owner_id']] = (await crm.creds(customer['owner_id'])).fs_ok
+            if not ready[customer['owner_id']]:
+                continue
             try:
                 data = await crm.sync(customer['owner_id'], customer, full=full)
                 await save_contacts(db, customer['owner_id'], customer['id'], data)

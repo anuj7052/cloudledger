@@ -2,7 +2,7 @@ import { Link, NavLink, useLocation } from 'react-router-dom';
 import { SECTIONS } from '../../nav';
 
 const BILLING = SECTIONS.find(section => section.key === 'billing');
-import { Database, Link2, Menu, ReceiptText, ScrollText, Settings } from 'lucide-react';
+import { Database, Link2, Menu, Plug, ReceiptText, ScrollText, Settings } from 'lucide-react';
 import { useNav } from '../../store/useNav';
 
 export const billingInput = 'mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
@@ -52,6 +52,7 @@ export function BillingTabs() {
 }
 
 const SETTINGS_TABS = [
+  ['/azure-billing/connections', 'Connections', Plug],
   ['/azure-billing/settings', 'Storage & extraction', Database],
   ['/azure-billing/mapping', 'Azure mapping', Link2],
   ['/azure-billing/audit', 'Audit log', ScrollText],

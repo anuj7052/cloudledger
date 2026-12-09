@@ -155,3 +155,16 @@ export function rememberAccount(id) {
   writeCache(ACCOUNT_KEY, next);
   return true;
 }
+
+/**
+ * Sign-out: forget everything this person's data left in the browser (cached
+ * answers, saved views, uploads, the selected tenant), so the next person on
+ * this computer starts clean. Display choices such as the theme stay.
+ */
+export function clearUserData() {
+  const store = safeStorage();
+  if (!store) return;
+  for (const key of Object.keys(store)) {
+    if (key.startsWith('aca:') || key === 'billing-mail-auto-import') store.removeItem(key);
+  }
+}

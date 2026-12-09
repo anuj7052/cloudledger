@@ -59,7 +59,7 @@ def store(monkeypatch):
 
 def reader(table):
     """Pretend file reading: text and fields per filename."""
-    async def read_document(kind, content, extension, filename=''):
+    async def read_document(kind, content, extension, filename='', ocr=None):
         return table.get(filename, ('', {}))
     return read_document
 

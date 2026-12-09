@@ -27,7 +27,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import HTTPException
 
-from services import billing_blob as blob, billing_invoices as invoices, billing_ledger as ledger, billing_po
+from services import billing_blob as blob, billing_invoices as invoices, billing_ledger as ledger, billing_po, workspace_config
 from services.billing_links import sync_service_notes
 from services.billing_mail import NOISE, PUBLIC_MAIL, TAGS
 from services.billing_schema import DEFAULT_DISTRIBUTORS
@@ -336,7 +336,7 @@ def mail_line(message):
 
 # ------------------------------------------------------------ one document
 
-async def read_document(kind, content, extension, filename=''):
+async def read_document(kind, content, extension, filename='', ocr=None):
     """(text, fields) read from the file; never raises."""
     text = ''
     try:
@@ -346,10 +346,10 @@ async def read_document(kind, content, extension, filename=''):
     fields = {}
     try:
         if kind in ('po', 'boq'):
-            result = await asyncio.wait_for(billing_po.extract_po(content, extension), timeout=45)
+            result = await asyncio.wait_for(billing_po.extract_po(content, extension, ocr), timeout=45)
             fields = dict(result.get('fields') or {})
         else:
-            data, _ = await asyncio.wait_for(invoices.extract_invoice(content, extension), timeout=45)
+            data, _ = await asyncio.wait_for(invoices.extract_invoice(content, extension, ocr), timeout=45)
             fields = dict(data.get('suggestions') or {})
             more, _ = billing_po.from_text(text)
             for k in ('total_amount', 'net_amount', 'currency'):
@@ -496,7 +496,7 @@ async def process_attachment(db, owner, graph, message, att, internal, state, cu
     content = await graph.attachment(message['id'], att['id'])
     if not content or len(content) > MAX_FILE:
         return None
-    text, fields = await read_document(kind, content, extension, filename)
+    text, fields = await read_document(kind, content, extension, filename, state.get('ocr'))
     how = 'your choice'
     created = []
     if customer is None:
@@ -557,7 +557,7 @@ async def run(db, owner, graph, days=60, mailbox=''):
     if sync.get('last_run'):
         since = max(since, (datetime.fromisoformat(sync['last_run'][:10]) - timedelta(days=3)).date().isoformat())
     customers, services, distributors = await load(db, owner)
-    state = {'customers': customers, 'services': services, 'distributors': distributors}
+    state = {'customers': customers, 'services': services, 'distributors': distributors, 'ocr': await workspace_config.ocr(owner)}
     counts = {'review': 0, 'unmatched': 0, 'skipped': 0, 'checked': 0}
     done = 0
     for message in await graph.messages(since, attachments_only=True):
@@ -612,7 +612,7 @@ async def assign(db, owner, graph, item, customer):
     if not att:
         raise HTTPException(404, 'That attachment is no longer in the mailbox.')
     customers, services, distributors = await load(db, owner)
-    state = {'customers': customers, 'services': services, 'distributors': distributors}
+    state = {'customers': customers, 'services': services, 'distributors': distributors, 'ocr': await workspace_config.ocr(owner)}
     await db.execute('DELETE FROM billing_mail_items WHERE owner_id=? AND id=?', (owner, item['id']))
     att = {**att, 'size': att.get('size') or 1}
     status = await process_attachment(db, owner, graph, message, {**att, 'isInline': False}, internal, state, customer=customer)

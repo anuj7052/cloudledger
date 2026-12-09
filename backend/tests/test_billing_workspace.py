@@ -57,7 +57,7 @@ async def test_scans_report_missing_ocr_configuration(monkeypatch):
     monkeypatch.setattr(invoices.settings, "BILLING_OCR_ENDPOINT", "")
     result, message = await invoices.extract_invoice(b"image", ".png")
     assert result["method"] == "manual"
-    assert "requires Azure Document Intelligence" in message
+    assert "needs Azure Document Intelligence" in message
 
 
 def test_excel_does_not_execute_customer_fields():
@@ -154,7 +154,7 @@ async def test_ocr_uses_invoice_subtotal_and_keeps_confidence(monkeypatch):
         }}]}})
 
     monkeypatch.setattr(invoices.httpx, "AsyncClient", lambda **kwargs: real_client(transport=httpx.MockTransport(respond)))
-    result, _ = await invoices.extract_invoice(b"scan", ".png")
+    result, _ = await invoices.extract_invoice(b"scan", ".png", ('https://test.cognitiveservices.azure.com', 'test-only'))
     assert result["suggestions"]["net_amount"] == "100"
     assert result["suggestions"]["tax_amount"] == "18"
     assert result["confidence"]["net_amount"] == 0.94

@@ -79,8 +79,8 @@ async def import_csv(file: UploadFile = File(...), year: int = Form(..., ge=2000
     prior = await ledger.one(db, 'SELECT id,summary FROM billing_imports WHERE owner_id=? AND source_hash=? AND billing_year=?', (user['account_id'], preview['source_hash'], year))
     if prior:
         return {**json.loads(prior['summary']), 'duplicate': True, 'import_id': prior['id']}
-    if not blob.configured():
-        raise HTTPException(409, 'Configure private Azure Blob storage before importing customer ledgers.')
+    if not await blob.available(user['account_id']):
+        raise HTTPException(409, blob.NO_STORAGE)
     saved = await blob.upload(user['account_id'], 'ledger-imports', str(year), 'sources', preview['source_hash'] + '.csv', content)
     try:
         return await ledger.commit_import(db, user['account_id'], user['user_id'], preview, Path(file.filename or 'billing.csv').name, saved['id'])

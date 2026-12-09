@@ -1,7 +1,11 @@
-"""Private app-owned Blob storage. No account keys, SAS URLs or public blobs.
+"""Billing files in Blob storage, per workspace.
 
-If Blob refuses the app identity, files fall back to a private folder on the
-app's persistent disk (see local_root) so uploads keep working.
+A workspace that connected its own storage (a container SAS, saved encrypted in
+workspace_config) uses only that. The app's own Blob account (managed identity)
+serves only the home workspaces (workspace_config.is_home); for them, if Blob
+refuses the app identity, files fall back to a private folder on the app's
+persistent disk (see local_root). Any other workspace without its own storage
+cannot store files here at all.
 
 Production uses App Service's managed identity. Development can explicitly opt
 into the developer's Azure CLI identity for this container only, never for ARM
@@ -19,12 +23,38 @@ from urllib.parse import quote
 import httpx
 from fastapi import HTTPException
 from core.config import settings
+from services import workspace_config
 
 MAX_BYTES = 10 * 1024 * 1024
 _token = ""
 _expires = 0.0
 _denied_until = 0.0
 DENIED = "Storage access denied. The app identity needs Storage Blob Data Contributor on the billing container."
+OWN_DENIED = "Your storage refused access (the SAS expired, lacks permission, or the storage firewall blocks this app). Update it in Azure Billing → Settings → Connections."
+NO_STORAGE = "Connect your own storage first: Azure Billing → Settings → Connections → Storage."
+
+
+class Target:
+    """Where one workspace's files go: its own container (SAS) or the shared one."""
+    def __init__(self, base, sas='', shared=False):
+        self.base, self.sas, self.shared = base, sas, shared
+
+
+async def target(owner):
+    own = (await workspace_config.get(owner)).get('storage')
+    if own:
+        return Target(f"https://{own['account']}.blob.core.windows.net/{own['container']}", own['sas'])
+    if configured() and await workspace_config.is_home(owner):
+        return Target(destination(), shared=True)
+    raise HTTPException(409, NO_STORAGE)
+
+
+async def available(owner):
+    try:
+        await target(owner)
+        return True
+    except HTTPException:
+        return False
 
 
 def configured():
@@ -81,16 +111,21 @@ def headers(token):
     return {"Authorization": f"Bearer {token}", "x-ms-version": "2023-11-03", "x-ms-date": datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")}
 
 
-async def request(client, method, path="", **kwargs):
-    url = destination() + ("/" + quote(path, safe="/") if path else "")
-    auth_headers = headers(await access_token())
+async def request(client, method, path="", target=None, **kwargs):
+    target = target or Target(destination(), shared=True)
+    url = target.base + ("/" + quote(path, safe="/") if path else "")
+    if target.sas:
+        url += "?" + target.sas  # httpx merges any params given below
+        auth_headers = {"x-ms-version": "2023-11-03"}
+    else:
+        auth_headers = headers(await access_token())
     auth_headers.update(kwargs.pop("headers", {}))
     try:
         response = await client.request(method, url, headers=auth_headers, **kwargs)
     except httpx.HTTPError:
         raise HTTPException(502, "Azure Blob Storage could not be reached. Retry the request.") from None
     if response.status_code in (401, 403):
-        raise HTTPException(503, DENIED)
+        raise HTTPException(503, DENIED if target.shared else OWN_DENIED)
     if response.status_code == 404:
         raise HTTPException(404, "Billing document or storage container not found.")
     if response.is_error:
@@ -127,23 +162,27 @@ def _blob_usable():
     return configured() and time.time() >= _denied_until
 
 
-def _fallback_allowed(exc):
+def _fallback_allowed(exc, target):
     global _denied_until
-    if exc.status_code == 503 and settings.BILLING_LOCAL_FALLBACK:
+    if target.shared and exc.status_code == 503 and settings.BILLING_LOCAL_FALLBACK:
         # Skip Blob for a few minutes so each upload does not wait on a refusal.
         _denied_until = time.time() + 300
         return True
     return False
 
 
-async def verify():
-    """Returns "azure_blob" or "app_disk" (fallback). Raises when neither works."""
+async def verify(owner):
+    """Returns "own_blob", "azure_blob" or "app_disk" (fallback). Raises when none works."""
+    t = await target(owner)
+    if not t.shared:
+        await workspace_config.check_storage((await workspace_config.get(owner))['storage'])
+        return "own_blob"
     try:
         async with httpx.AsyncClient(timeout=30) as client:
-            await request(client, "HEAD", params={"restype": "container"})
+            await request(client, "HEAD", target=t, params={"restype": "container"})
         return "azure_blob"
     except HTTPException as exc:
-        if not _fallback_allowed(exc):
+        if not _fallback_allowed(exc, t):
             raise
     await asyncio.to_thread(local_root().mkdir, parents=True, exist_ok=True)
     return "app_disk"
@@ -151,19 +190,20 @@ async def verify():
 
 async def upload(owner, customer, period, kind, filename, content):
     path = blob_path(owner, customer, period, kind, filename)
-    stored = "azure_blob"
+    t = await target(owner)
+    stored = "azure_blob" if t.shared else "own_blob"
     try:
-        if not _blob_usable():
+        if t.shared and not _blob_usable():
             raise HTTPException(503, DENIED)
         async with httpx.AsyncClient(timeout=60) as client:
-            await request(client, "PUT", path, headers={"x-ms-blob-type": "BlockBlob", "Content-Type": "application/octet-stream"}, content=content)
+            await request(client, "PUT", path, target=t, headers={"x-ms-blob-type": "BlockBlob", "Content-Type": "application/octet-stream"}, content=content)
         # A file rewritten in place (e.g. the CRM snapshot) may still have an
         # older app-disk copy from a fallback write; download reads disk first.
         stale = local_file(path)
         if await asyncio.to_thread(stale.is_file):
             await asyncio.to_thread(stale.unlink)
     except HTTPException as exc:
-        if not _fallback_allowed(exc):
+        if not _fallback_allowed(exc, t):
             raise
         await asyncio.to_thread(_write_local, path, content)
         stored = "app_disk"
@@ -179,8 +219,9 @@ async def download(owner, customer, path):
     local = local_file(path)
     if await asyncio.to_thread(local.is_file):
         return await asyncio.to_thread(local.read_bytes)
+    t = await target(owner)
     async with httpx.AsyncClient(timeout=60) as client:
-        response = await request(client, "GET", path)
+        response = await request(client, "GET", path, target=t)
     if len(response.content) > MAX_BYTES:
         raise HTTPException(413, "Document exceeds the download size limit.")
     return response.content
@@ -194,9 +235,10 @@ async def delete(owner, customer, path):
     if await asyncio.to_thread(local.is_file):
         await asyncio.to_thread(local.unlink)
         return
+    t = await target(owner)
     async with httpx.AsyncClient(timeout=60) as client:
         try:
-            await request(client, "DELETE", path)
+            await request(client, "DELETE", path, target=t)
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
@@ -215,11 +257,15 @@ async def move_local_to_blob(limit=500):
     async with httpx.AsyncClient(timeout=120) as client:
         for path in files[:limit]:
             rel = path.relative_to(root).as_posix()
+            m = re.match(r"workspace-(\d+)/", rel)
+            if not m:
+                continue
             try:
+                t = await target(int(m.group(1)))
                 content = await asyncio.to_thread(path.read_bytes)
-                await request(client, "PUT", rel, headers={"x-ms-blob-type": "BlockBlob", "Content-Type": "application/octet-stream"}, content=content)
+                await request(client, "PUT", rel, target=t, headers={"x-ms-blob-type": "BlockBlob", "Content-Type": "application/octet-stream"}, content=content)
             except HTTPException as exc:
-                if exc.status_code == 503:
+                if exc.status_code == 503 and t.shared:
                     return {'moved': moved, 'left': len(files) - moved, 'blob': False}
                 continue
             await asyncio.to_thread(path.unlink)

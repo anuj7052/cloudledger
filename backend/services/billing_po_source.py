@@ -1,6 +1,6 @@
 """Company PO library in SharePoint, read with the signed-in user's own Graph token.
 
-The site comes from configuration (BILLING_PO_SHAREPOINT_SITE), never from the
+The site comes from the workspace's settings (workspace_config.po_site), never from the
 request. Every item is checked to belong to one of that site's libraries before
 it is listed or downloaded, so the token is only ever used for this site.
 """
@@ -17,14 +17,11 @@ MAX_FILE = 15 * 1024 * 1024
 _sites = {}  # site url -> (expires, {"name", "drives": {id: name}})
 
 
-def configured():
-    return bool(settings.BILLING_PO_SHAREPOINT_SITE.strip())
-
-
-async def site(client, token):
-    url = settings.BILLING_PO_SHAREPOINT_SITE.strip()
+async def site(client, token, url):
+    """url: the workspace's PO site (workspace_config.po_site). Graph still checks the user's own access."""
+    url = (url or '').strip()
     if not url:
-        raise HTTPException(409, "No SharePoint PO library is configured for this app.")
+        raise HTTPException(409, "No SharePoint PO library is connected for this workspace. Add it in Settings → Connections.")
     cached = _sites.get(url)
     if cached and cached[0] > time.time():
         return cached[1]
@@ -50,9 +47,9 @@ def shape(item, drive_name):
     }
 
 
-async def browse(token, query="", drive_id="", folder_id=""):
+async def browse(token, url, query="", drive_id="", folder_id=""):
     async with httpx.AsyncClient(timeout=30) as client:
-        info = await site(client, token)
+        info = await site(client, token, url)
         drives = info["drives"]
         if drive_id and drive_id not in drives:
             raise HTTPException(403, "That folder is outside the configured PO site.")
@@ -73,9 +70,9 @@ async def browse(token, query="", drive_id="", folder_id=""):
         return {"site": info["name"], "site_url": info["url"], "drives": [{"id": k, "name": v} for k, v in drives.items()], "drive_id": drive, "items": items}
 
 
-async def download(token, drive_id, item_id):
+async def download(token, url, drive_id, item_id):
     async with httpx.AsyncClient(timeout=60, follow_redirects=False) as client:
-        info = await site(client, token)
+        info = await site(client, token, url)
         if drive_id not in info["drives"]:
             raise HTTPException(403, "That file is outside the configured PO site.")
         meta = await graph(client, token, "GET", f"/drives/{segment(drive_id)}/items/{segment(item_id)}?$select=id,name,size,file")

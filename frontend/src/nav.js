@@ -76,8 +76,8 @@ export const SECTIONS = [
       },
       {
         to: '/azure-billing/settings', label: 'Settings', icon: Settings, settings: true,
-        also: ['/azure-billing/mapping', '/azure-billing/audit'],
-        blurb: 'Document storage, Azure subscription mapping and the audit log.',
+        also: ['/azure-billing/connections', '/azure-billing/mapping', '/azure-billing/audit'],
+        blurb: 'Your own storage, CRM, OCR and mail connections, Azure subscription mapping and the audit log.',
       },
     ],
   },

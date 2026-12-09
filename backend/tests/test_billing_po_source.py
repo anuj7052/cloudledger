@@ -43,32 +43,30 @@ def graph(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_search_lists_only_the_configured_site(graph):
-    result = await src.browse('tok', 'Acme')
+    result = await src.browse('tok', SITE, 'Acme')
     assert result['site'] == 'Finance'
     assert [i['name'] for i in result['items']] == ['Acme - PO.pdf', 'notes.html']
     assert result['items'][0]['path'] == 'Documents/Azure Billing' and result['items'][0]['supported']
     assert not result['items'][1]['supported']
     with pytest.raises(HTTPException) as err:
-        await src.browse('tok', '', drive_id='other')
+        await src.browse('tok', SITE, '', drive_id='other')
     assert err.value.status_code == 403
 
 
 @pytest.mark.asyncio
 async def test_download_follows_graph_redirect_without_sending_the_token(graph):
-    name, content = await src.download('tok', 'd1', 'f1')
+    name, content = await src.download('tok', SITE, 'd1', 'f1')
     assert name == 'Acme - PO.pdf' and content == b'%PDF po bytes'
     with pytest.raises(HTTPException) as err:
-        await src.download('tok', 'other', 'f1')
+        await src.download('tok', SITE, 'other', 'f1')
     assert err.value.status_code == 403
     with pytest.raises(HTTPException) as err:
-        await src.download('tok', 'd1', 'f2')
+        await src.download('tok', SITE, 'd1', 'f2')
     assert err.value.status_code == 422
 
 
 @pytest.mark.asyncio
 async def test_not_configured(monkeypatch):
-    monkeypatch.setattr(src.settings, 'BILLING_PO_SHAREPOINT_SITE', '')
-    assert not src.configured()
     with pytest.raises(HTTPException) as err:
-        await src.browse('tok')
+        await src.browse('tok', '')
     assert err.value.status_code == 409

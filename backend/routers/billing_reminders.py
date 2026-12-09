@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from auth.dependencies import get_current_user, require_workspace_admin
 from core.config import settings
 from core.db import get_db
-from services import billing_ledger as ledger
+from services import billing_ledger as ledger, workspace_config
 
 router = APIRouter(prefix='/api/billing', tags=['Azure Billing reminders'])
 ZERO = Decimal(0)
@@ -52,7 +52,7 @@ async def pending(db, owner, customer_id=''):
     return out
 
 
-def compose(c):
+def compose(c, signature='Foetron Billing'):
     from datetime import date
     rows = ''.join(
         f"<tr><td style='padding:6px 10px;border:1px solid #e5e7eb'>{date.fromisoformat(m['period'] + '-01').strftime('%b %Y')}</td>"
@@ -67,16 +67,30 @@ def compose(c):
             "<th style='padding:6px 10px;border:1px solid #e5e7eb'>Billed</th><th style='padding:6px 10px;border:1px solid #e5e7eb'>Received</th><th style='padding:6px 10px;border:1px solid #e5e7eb'>Pending</th></tr>"
             f"{rows}<tr><td colspan='4' style='padding:6px 10px;border:1px solid #e5e7eb;text-align:right;font-weight:600'>Total pending</td>"
             f"<td style='padding:6px 10px;border:1px solid #e5e7eb;text-align:right;font-weight:700'>{money(Decimal(c['total_due']))}</td></tr></table>"
-            "<p>If you have already paid, please share the payment details and ignore this mail.</p><p>Regards,<br>Foetron Billing</p>")
+            "<p>If you have already paid, please share the payment details and ignore this mail.</p>"
+            f"<p>Regards,<br>{html.escape(signature)}</p>")
     return subject, body
 
 
-def send_mail(to, subject, body):
+def send_mail(sender, to, subject, body):
+    """sender: (ACS connection string, from address) of the workspace (workspace_config.mail_sender)."""
     from azure.communication.email import EmailClient
-    client = EmailClient.from_connection_string(settings.ACS_CONNECTION_STRING)
-    poller = client.begin_send({'senderAddress': settings.ACS_SENDER, 'recipients': {'to': [{'address': to}]},
+    client = EmailClient.from_connection_string(sender[0])
+    poller = client.begin_send({'senderAddress': sender[1], 'recipients': {'to': [{'address': to}]},
                                 'content': {'subject': subject, 'html': body}})
     return poller.result(timeout=60)
+
+
+async def test_to(owner):
+    """The test inbox redirect (BILLING_TEST_MAIL_TO) is Foetron's: it applies only to home workspaces."""
+    return settings.BILLING_TEST_MAIL_TO if settings.BILLING_TEST_MAIL_TO and await workspace_config.is_home(owner) else ''
+
+
+async def signature(db, owner):
+    if await workspace_config.is_home(owner):
+        return 'Foetron Billing'
+    row = await ledger.one(db, 'SELECT company, name FROM users WHERE id=?', (owner,))
+    return ((row or {}).get('company') or '').strip() or 'Accounts team'
 
 
 @router.get('/pending-bills')
@@ -87,8 +101,9 @@ async def pending_bills(user=Depends(get_current_user), db=Depends(get_db)):
     for c in items:
         c['last_reminder'] = last.get(c['customer_id'], '')
     total = sum((Decimal(c['total_due']) for c in items), ZERO)
-    return {'items': items, 'total_due': f'{total:.2f}', 'test_mode': bool(settings.BILLING_TEST_MAIL_TO), 'test_to': settings.BILLING_TEST_MAIL_TO,
-            'mail_ready': bool(settings.ACS_CONNECTION_STRING and settings.ACS_SENDER)}
+    redirect = await test_to(user['account_id'])
+    return {'items': items, 'total_due': f'{total:.2f}', 'test_mode': bool(redirect), 'test_to': redirect,
+            'mail_ready': bool(await workspace_config.mail_sender(user['account_id']))}
 
 
 @router.get('/pending-bills/{customer_id}/preview')
@@ -96,9 +111,10 @@ async def preview(customer_id: str, user=Depends(get_current_user), db=Depends(g
     items = await pending(db, user['account_id'], customer_id)
     if not items:
         raise HTTPException(404, 'Nothing pending for this customer.')
-    subject, body = compose(items[0])
-    to = settings.BILLING_TEST_MAIL_TO or items[0]['email']
-    return {'to': to, 'customer_email': items[0]['email'], 'subject': subject, 'html': body, 'test_mode': bool(settings.BILLING_TEST_MAIL_TO)}
+    subject, body = compose(items[0], await signature(db, user['account_id']))
+    redirect = await test_to(user['account_id'])
+    to = redirect or items[0]['email']
+    return {'to': to, 'customer_email': items[0]['email'], 'subject': subject, 'html': body, 'test_mode': bool(redirect)}
 
 
 class ApproveInput(BaseModel):
@@ -109,21 +125,23 @@ class ApproveInput(BaseModel):
 async def approve_and_send(customer_id: str, body: ApproveInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
     """Sends only when an admin clicks Approve & send. Never automatic."""
     owner = user['account_id']
-    if not (settings.ACS_CONNECTION_STRING and settings.ACS_SENDER):
-        raise HTTPException(503, 'Mail is not configured on the server.')
+    sender = await workspace_config.mail_sender(owner)
+    if not sender:
+        raise HTTPException(503, 'Reminder mail is not connected for this workspace. Add your Azure Communication Services sender in Settings → Connections.')
+    redirect = await test_to(owner)
     items = await pending(db, owner, customer_id)
     if not items:
         raise HTTPException(404, 'Nothing pending for this customer.')
     c = items[0]
-    to = settings.BILLING_TEST_MAIL_TO or c['email']
+    to = redirect or c['email']
     if not to:
         raise HTTPException(422, 'This customer has no email. Add one in Company details.')
-    subject, html_body = compose(c)
-    if settings.BILLING_TEST_MAIL_TO:
+    subject, html_body = compose(c, await signature(db, owner))
+    if redirect:
         subject = f'[TEST — would go to {c["email"] or "no email set"}] ' + subject
     key = str(uuid.uuid4())
     try:
-        await asyncio.to_thread(send_mail, to, subject, html_body)
+        await asyncio.to_thread(send_mail, sender, to, subject, html_body)
         status, error = 'sent', ''
     except Exception as exc:  # recorded, then reported
         status, error = 'failed', str(exc)[:500]

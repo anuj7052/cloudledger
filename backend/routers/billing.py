@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from auth.dependencies import get_current_user, require_workspace_admin
 from core.config import settings
 from core.db import get_db
-from services import billing_invoices as invoices, billing_sharepoint as sp
+from services import billing_invoices as invoices, billing_sharepoint as sp, workspace_config
 from services import billing_blob as blob
 from services import billing_ledger as ledger
 
@@ -95,28 +95,32 @@ def document_output(row):
 
 
 async def connection_for(db, owner):
-    if blob.configured():
-        blob.destination()
-        return {"provider": "azure_blob", "drive_id": "azure-blob", "container": settings.BILLING_BLOB_CONTAINER}
+    """This workspace's own storage (or the shared one for home workspaces), else its SharePoint folder."""
+    if await blob.available(owner):
+        t = await blob.target(owner)
+        return {"provider": "azure_blob", "drive_id": "azure-blob", "container": t.base.rsplit("/", 1)[-1], "own": not t.shared}
     row = await one(db, "SELECT * FROM billing_connections WHERE owner_id=?", (owner,))
     if not row:
-        raise HTTPException(409, "Configure and verify a SharePoint destination in Azure Billing before uploading.")
+        raise HTTPException(409, blob.NO_STORAGE)
     return row
 
 
 @router.get("/connection")
 async def connection(user=Depends(get_current_user), db=Depends(get_db)):
-    if blob.configured():
-        row = await connection_for(db, user["account_id"])
+    owner = user["account_id"]
+    if await blob.available(owner):
+        row = await connection_for(db, owner)
     else:
-        row = await one(db, "SELECT * FROM billing_connections WHERE owner_id=?", (user["account_id"],))
-    return {"connection": row, "ocr_configured": bool(settings.BILLING_OCR_ENDPOINT and settings.BILLING_OCR_KEY), "can_edit": bool(user.get("can_administer"))}
+        row = await one(db, "SELECT * FROM billing_connections WHERE owner_id=?", (owner,))
+    return {"connection": row, "ocr_configured": bool(await workspace_config.ocr(owner)), "can_edit": bool(user.get("can_administer"))}
 
 
 @router.post("/storage/check")
 async def check_storage(user=Depends(require_workspace_admin)):
-    provider = await blob.verify()
-    return {"provider": provider, "status": "ready", "container": settings.BILLING_BLOB_CONTAINER}
+    owner = user["account_id"]
+    provider = await blob.verify(owner)
+    t = await blob.target(owner)
+    return {"provider": provider, "status": "ready", "container": t.base.rsplit("/", 1)[-1]}
 
 
 @router.put("/connection")
@@ -206,7 +210,7 @@ async def upload_document(customer_id: str, kind: Literal["customer", "distribut
     await ledger.audit(db, owner, user['user_id'], 'document', key, 'create', {}, {'customer_id': customer_id, 'kind': kind, 'period': period, 'filename': filename})
     await db.commit()
     try:
-        extracted, message = await asyncio.wait_for(invoices.extract_invoice(content, extension), timeout=55)
+        extracted, message = await asyncio.wait_for(invoices.extract_invoice(content, extension, await workspace_config.ocr(owner)), timeout=55)
     except (TimeoutError, ValueError):
         extracted, message = {"method": "manual", "suggestions": {}}, "Original saved to cloud storage. Extraction timed out; review it and enter totals manually."
     await db.execute("UPDATE billing_documents SET extraction=?,extraction_message=? WHERE id=? AND owner_id=?", (json.dumps(extracted), message, key, owner))

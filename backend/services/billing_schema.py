@@ -158,6 +158,12 @@ SCHEMAS = {
         synced_at TEXT NOT NULL DEFAULT '',
         PRIMARY KEY(owner_id, customer_id, ticket_id)
     )""",
+    # The workspace's own connections (storage SAS, CRM / OCR / mail keys), encrypted.
+    "billing_workspace_settings": """CREATE TABLE IF NOT EXISTS billing_workspace_settings (
+        owner_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        sealed TEXT NOT NULL, updated_by TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP)
+    )""",
     "billing_mail_sync": """CREATE TABLE IF NOT EXISTS billing_mail_sync (
         owner_id INTEGER PRIMARY KEY REFERENCES users(id), mailbox TEXT NOT NULL DEFAULT '',
         last_run TEXT NOT NULL DEFAULT '', last_result TEXT NOT NULL DEFAULT '{}'

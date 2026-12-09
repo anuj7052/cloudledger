@@ -9,6 +9,7 @@ import { useMsal } from '@azure/msal-react';
 
 import { loginRequest, managementRequest } from './msalConfig';
 import { endMySession } from '../api/client';
+import { clearUserData } from '../utils/persistCache';
 
 export function useLogin() {
   const { instance } = useMsal();
@@ -64,6 +65,7 @@ export function useLogin() {
     } catch {
       /* Sign out regardless. */
     }
+    clearUserData();
     instance.clearCache();
     instance.logoutRedirect();
   };

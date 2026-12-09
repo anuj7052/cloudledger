@@ -5,7 +5,7 @@ import { usePageRefresh } from '../../store/usePageRefresh';
 import { useNav } from '../../store/useNav';
 import { RefreshCw, LogOut, ChevronDown, Calendar, X, FileText, Menu, Search, Coins } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { evictAll, evictApiCache } from '../../utils/persistCache';
+import { clearUserData, evictAll, evictApiCache } from '../../utils/persistCache';
 import { getDisplayCurrency, getRateMeta, setDisplayCurrency } from '../../utils/currency';
 import { tenantLabel } from '../../utils/tenantName';
 import SubscriptionPicker from './SubscriptionPicker';
@@ -475,7 +475,7 @@ export default function Topbar() {
           {user?.name || user?.username || 'User'}
         </span>
         <button
-          onClick={() => { evictAll(); instance.clearCache(); instance.logoutPopup(); }}
+          onClick={() => { evictAll(); clearUserData(); instance.clearCache(); instance.logoutPopup(); }}
           title="Sign out"
           className="text-slate-500 hover:text-red-400 transition"
         >

@@ -156,7 +156,7 @@ def from_ocr(result):
     return out, confidence
 
 
-async def extract_po(content, extension):
+async def extract_po(content, extension, ocr=None):
     """Returns {method, fields, confidence, notes, message}."""
     try:
         text = await asyncio.to_thread(invoices.read_text, content, extension)
@@ -167,8 +167,8 @@ async def extract_po(content, extension):
         fields, notes = from_text(text)
         method = 'document_text'
     useful = fields.get('po_number') and (fields.get('total_amount') or fields.get('net_amount') or fields.get('monthly_cost'))
-    if not useful and extension in ('.pdf', '.png', '.jpg', '.jpeg') and invoices.ocr_configured():
-        result = await invoices.analyze_document(content)
+    if not useful and extension in ('.pdf', '.png', '.jpg', '.jpeg') and ocr:
+        result = await invoices.analyze_document(content, ocr)
         if isinstance(result, dict):
             ocr_fields, confidence = from_ocr(result)
             text_fields, text_notes = from_text(result.get('content') or '')
@@ -181,7 +181,7 @@ async def extract_po(content, extension):
         fields['name'] = f"Services under PO {fields['po_number']}"
     if not fields:
         if extension in ('.png', '.jpg', '.jpeg') or (extension == '.pdf' and not text.strip()):
-            message = 'This looks like a scan and OCR is not available, so nothing could be read. Fill the details by hand; the file will still be attached.' if not invoices.ocr_configured() else 'OCR could not read this PO. Fill the details by hand; the file will still be attached.'
+            message = 'This looks like a scan and OCR is not available, so nothing could be read. Fill the details by hand; the file will still be attached.' if not ocr else 'OCR could not read this PO. Fill the details by hand; the file will still be attached.'
         else:
             message = 'No PO details were found in this file. Fill them by hand; the file will still be attached.'
     else:

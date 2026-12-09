@@ -15,7 +15,7 @@ SINCE_SEEN = []
 
 
 class FakeFS:
-    def __init__(self):
+    def __init__(self, c=None):
         pass
 
     async def close(self):
@@ -33,9 +33,10 @@ class FakeFS:
 
 class FakeFD:
     calls = []
+    host = 'https://foetronsupport.freshdesk.com'
     tickets_store = {5: {'id': 5, 'subject': 'VM down', 'status': 'Open', 'status_code': 2, 'priority': 'High', 'priority_code': 3, 'created_at': '2026-11-02', 'updated_at': '2026-11-02T10:00:00Z'}}
 
-    def __init__(self):
+    def __init__(self, c=None):
         pass
 
     async def close(self):

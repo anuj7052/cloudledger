@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from auth.dependencies import get_current_user, require_workspace_admin
 from core.config import settings
 from core.db import get_db
-from services import billing_blob as blob, billing_ledger as ledger, billing_mail_import as importer
+from services import billing_blob as blob, billing_ledger as ledger, billing_mail_import as importer, workspace_config
 
 router = APIRouter(prefix='/api/billing', tags=['Azure Billing mail import'])
 log = logging.getLogger('app')
@@ -174,7 +174,10 @@ async def sync_all(db_path):
         async with db.execute("SELECT owner_id, mailbox FROM billing_mail_sync WHERE mailbox<>''") as cursor:
             boxes = [dict(r) for r in await cursor.fetchall()]
         for box in boxes:
-            if box['owner_id'] in _running:
+            # The app token reads Foetron's tenant: only Foetron's own workspaces
+            # are synced this way. Everyone else imports their mail when they
+            # open the app (their own delegated sign-in).
+            if box['owner_id'] in _running or not await workspace_config.is_home(box['owner_id']):
                 continue
             _running.add(box['owner_id'])
             graph = importer.GraphMail(token, box['mailbox'])

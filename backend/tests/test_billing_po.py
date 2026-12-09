@@ -84,7 +84,7 @@ async def test_scanned_po_uses_azure_ocr(monkeypatch):
         }}]}})
 
     monkeypatch.setattr(invoices.httpx, 'AsyncClient', lambda **kwargs: real_client(transport=httpx.MockTransport(respond)))
-    result = await po.extract_po(b'image-bytes', '.png')
+    result = await po.extract_po(b'image-bytes', '.png', ('https://test.cognitiveservices.azure.com', 'test-only'))
     f = result['fields']
     assert result['method'] == 'azure_ocr'
     assert f['po_number'] == 'PO-77' and f['total_amount'] == '59000' and f['name'] == 'Azure Backup vault'
@@ -113,7 +113,7 @@ async def test_storage_falls_back_to_app_disk_when_blob_denied(tmp_path, monkeyp
     assert await blob.download(1, 'c', saved['id']) == b'po-bytes'
     with pytest.raises(HTTPException):
         await blob.download(2, 'c', saved['id'])
-    assert await blob.verify() == 'app_disk'
+    assert await blob.verify(1) == 'app_disk'
     await blob.delete(1, 'c', saved['id'])
     assert not (tmp_path / 'files' / saved['id']).exists()
 

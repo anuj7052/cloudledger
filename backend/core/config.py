@@ -123,6 +123,11 @@ class Settings(BaseSettings):
     KEYVAULT_TENANT_ID: str = ""
     # Linked customers' CRM snapshots are refreshed incrementally this often.
     CRM_SYNC_MINUTES: int = 30
+    # Entra tenant(s) whose workspaces may use the shared resources above
+    # (Blob account, CRM keys, OCR, reminder sender, PO site, app mail sync).
+    # Platform admins (ADMIN_EMAILS) also may. Every other workspace connects
+    # its own. Empty in production means: platform admins only.
+    HOME_TENANT_IDS: str = ""
 
     @property
     def cors_origins_list(self) -> List[str]:

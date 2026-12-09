@@ -965,6 +965,9 @@ export const noteCrmTicket = (customerId, ticketId, body, isPrivate = true) => a
 export const updateCrmTicket = (customerId, ticketId, changes) => api.patch(crmTicketPath(customerId, ticketId), changes).then(r => r.data);
 export const createCrmTicket = (customerId, ticket) => api.post(crmTicketPath(customerId), ticket, { timeout: 60000 }).then(r => r.data);
 export const downloadMailItemFile = (id, index) => api.get(`/billing/mail-import/${encodeURIComponent(id)}/files/${index}`, { responseType: 'blob', timeout: 120000 }).then(r => r.data);
+export const getConnections = () => api.get('/billing/connections').then(r => r.data);
+export const saveConnection = (section, body) => api.put(`/billing/connections/${encodeURIComponent(section)}`, body, { timeout: 60000 }).then(r => r.data);
+export const removeConnection = section => api.delete(`/billing/connections/${encodeURIComponent(section)}`).then(r => r.data);
 export const getTicketReport = params => api.get('/billing/crm/tickets/report', { params, timeout: 60000 }).then(r => r.data);
 export const syncAllCrm = (full = false) => api.post('/billing/crm/sync-all', {}, { params: full ? { full: true } : {} }).then(r => r.data);
 export const linkAllCrm = () => api.post('/billing/crm/link-all', {}, { timeout: 240000 }).then(r => r.data);

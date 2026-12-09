@@ -6,8 +6,10 @@ fetched or stored. A billing customer is linked to one Freshsales account
 profile fields and keeps the account's contact emails, which the mail
 importer uses to recognise the customer's mail.
 
-Keys come from settings (on App Service: Key Vault references to the same
-secrets Customer360 Hub uses), never from code.
+Each workspace uses its own Freshsales / Freshdesk (domain + key saved encrypted
+in workspace_config). Foetron's keys from Key Vault serve only the home
+workspaces (workspace_config.is_home): nobody else can search or read
+Foetron's CRM. Keys never come from code.
 """
 import asyncio
 import base64
@@ -19,10 +21,10 @@ import httpx
 from fastapi import HTTPException
 
 from core.config import settings
-from services import billing_blob as blob, crm_vault
+from services import billing_blob as blob, crm_vault, workspace_config
 from services.billing_mail import NOISE, PUBLIC_MAIL
 
-_lookups = {'at': 0.0, 'stages': {}}
+_lookups = {}  # Freshsales domain -> {'at', 'stages'}
 
 
 VAULT_DENIED = ('The app cannot read the {name} key from Key Vault yet. An Azure admin must give the app '
@@ -74,6 +76,57 @@ def fd_configured():
     return bool(settings.FRESHDESK_DOMAIN and fd_key())
 
 
+OWN_MISSING = '{label} is not connected for this workspace. Add your {label} domain and API key in Azure Billing → Settings → Connections.'
+
+
+class Creds:
+    """The Freshsales / Freshdesk a workspace may use: its own, or (home only) the shared keys."""
+    def __init__(self, fs_domain='', fs_key='', fd_domain='', fd_key='', shared=False, fs_message='', fd_message=''):
+        self.fs_domain, self.fs_key, self.fd_domain, self.fd_key = fs_domain, fs_key, fd_domain, fd_key
+        self.shared, self.fs_message, self.fd_message = shared, fs_message, fd_message
+
+    @property
+    def fs_ok(self):
+        return bool(self.fs_domain and self.fs_key)
+
+    @property
+    def fd_ok(self):
+        return bool(self.fd_domain and self.fd_key)
+
+
+async def creds(owner):
+    own = await workspace_config.get(owner)
+    home = await workspace_config.is_home(owner)
+    c = Creds(shared=home)
+    if home and not (own.get('freshsales') and own.get('freshdesk')):
+        await ensure()
+    if own.get('freshsales'):
+        c.fs_domain, c.fs_key = own['freshsales']['domain'], own['freshsales']['key']
+    elif home and fs_configured():
+        c.fs_domain, c.fs_key = settings.FRESHSALES_DOMAIN, fs_key()
+    else:
+        c.fs_message = missing_message('Freshsales') if home else OWN_MISSING.format(label='Freshsales')
+    if own.get('freshdesk'):
+        c.fd_domain, c.fd_key = own['freshdesk']['domain'], own['freshdesk']['key']
+    elif home and fd_configured():
+        c.fd_domain, c.fd_key = settings.FRESHDESK_DOMAIN, fd_key()
+    else:
+        c.fd_message = missing_message('Freshdesk') if home else OWN_MISSING.format(label='Freshdesk')
+    c.shared = home and not own.get('freshsales')
+    return c
+
+
+def fs_api(domain):
+    """New Freshworks accounts (*.myfreshworks.com) serve the CRM API under /crm/sales/api."""
+    host = _host(domain)
+    return f'{host}/crm/sales/api' if host.endswith('.myfreshworks.com') else f'{host}/api'
+
+
+def fs_web(domain):
+    host = _host(domain)
+    return f'{host}/crm/sales' if host.endswith('.myfreshworks.com') else host
+
+
 def _host(domain):
     d = (domain or '').strip().rstrip('/')
     return d if d.startswith('http') else f'https://{d}'
@@ -92,11 +145,13 @@ def domain_of(text):
 
 
 class Freshsales:
-    def __init__(self):
-        if not fs_configured():
-            raise HTTPException(503, missing_message('Freshsales'))
-        self.base = f'{_host(settings.FRESHSALES_DOMAIN)}/api'
-        self.client = httpx.AsyncClient(timeout=30, headers={'Authorization': f'Token token={fs_key()}', 'Content-Type': 'application/json'})
+    def __init__(self, c: Creds):
+        if not c.fs_ok:
+            raise HTTPException(503, c.fs_message or OWN_MISSING.format(label='Freshsales'))
+        self.c = c
+        self.base = fs_api(c.fs_domain)
+        self.web = fs_web(c.fs_domain)
+        self.client = httpx.AsyncClient(timeout=30, headers={'Authorization': f'Token token={c.fs_key}', 'Content-Type': 'application/json'})
 
     async def close(self):
         await self.client.aclose()
@@ -113,8 +168,9 @@ class Freshsales:
                 await asyncio.sleep(float(r.headers.get('Retry-After') or 2))
                 continue
             if r.status_code == 401:
-                crm_vault.expire()
-                raise HTTPException(502, 'Freshsales refused the API key. Check the freshsales-api-key secret in Key Vault.')
+                if self.c.shared:
+                    crm_vault.expire()
+                raise HTTPException(502, 'Freshsales refused the API key. ' + ('Check the freshsales-api-key secret in Key Vault.' if self.c.shared else 'Update it in Settings → Connections.'))
             if r.status_code == 403:
                 raise HTTPException(502, 'Freshsales does not allow this API key to read that record.')
             if r.status_code == 404:
@@ -148,14 +204,15 @@ class Freshsales:
         return merged
 
     async def stages(self):
-        if time.monotonic() - _lookups['at'] > 3600:
+        cache = _lookups.setdefault(self.base, {'at': 0.0, 'stages': {}})
+        if time.monotonic() - cache['at'] > 3600:
             try:
                 data = await self._call('GET', '/selector/deal_stages')
-                _lookups['stages'] = {str(s['id']): s for s in data.get('deal_stages') or []}
-                _lookups['at'] = time.monotonic()
+                cache['stages'] = {str(s['id']): s for s in data.get('deal_stages') or []}
+                cache['at'] = time.monotonic()
             except HTTPException:
                 pass
-        return _lookups['stages']
+        return cache['stages']
 
     async def account(self, account_id, since=None):
         """(account, contacts, deals). With since, contacts/deals are only the ones changed after it."""
@@ -180,7 +237,7 @@ class Freshsales:
             deals.append({'id': str(d['id']), 'name': d.get('name') or '', 'amount': d.get('amount'), 'stage': stage.get('name') or '',
                           'stage_type': (stage.get('forecast_type') or stage.get('choice_type') or '').lower(), 'probability': d.get('probability'),
                           'expected_close': d.get('expected_close') or '', 'created_at': (d.get('created_at') or '')[:10],
-                          'owner': (users.get(str(d.get('owner_id'))) or {}).get('display_name') or '', 'url': f"{_host(settings.FRESHSALES_DOMAIN)}/deals/{d['id']}"})
+                          'owner': (users.get(str(d.get('owner_id'))) or {}).get('display_name') or '', 'url': f"{self.web}/deals/{d['id']}"})
         deals.sort(key=lambda d: d['created_at'], reverse=True)
         address = ', '.join(p for p in (acct.get('address'), acct.get('city'), acct.get('state'), acct.get('zipcode'), acct.get('country')) if p)
         account = {
@@ -191,7 +248,7 @@ class Freshsales:
             'open_deals_amount': acct.get('open_deals_amount'), 'open_deals_count': acct.get('open_deals_count'),
             'won_deals_amount': acct.get('won_deals_amount'), 'won_deals_count': acct.get('won_deals_count'),
             'last_contacted': acct.get('last_contacted') or '', 'renewal_date': acct.get('renewal_date') or '', 'description': (acct.get('description') or '')[:1000],
-            'linkedin': acct.get('linkedin') or '', 'tags': acct.get('tags') or [], 'updated_at': acct.get('updated_at') or '', 'url': f"{_host(settings.FRESHSALES_DOMAIN)}/accounts/{acct.get('id') or account_id}",
+            'linkedin': acct.get('linkedin') or '', 'tags': acct.get('tags') or [], 'updated_at': acct.get('updated_at') or '', 'url': f"{self.web}/accounts/{acct.get('id') or account_id}",
         }
         return account, contacts, deals
 
@@ -202,14 +259,14 @@ FD_DENIED = ('Freshdesk refused the API key: the key is valid but its Freshdesk 
              'or not a full agent). Save the API key of an active agent in the freshdesk-api-key secret in Key Vault.')
 
 
-def shape_ticket(t):
+def shape_ticket(t, host=''):
     requester = t.get('requester') or {}
     stats = t.get('stats') or {}
     return {'id': t['id'], 'subject': t.get('subject') or '', 'status': STATUS.get(t.get('status'), str(t.get('status'))), 'status_code': t.get('status'),
             'priority': PRIORITY.get(t.get('priority'), ''), 'priority_code': t.get('priority'), 'type': t.get('type') or '',
             'created_at': (t.get('created_at') or '')[:10], 'updated_at': t.get('updated_at') or '', 'due_by': (t.get('due_by') or '')[:10],
             'requester': requester.get('name') or requester.get('email') or '', 'requester_email': requester.get('email') or '',
-            'company_id': t.get('company_id'), 'url': f"{_host(settings.FRESHDESK_DOMAIN)}/a/tickets/{t['id']}",
+            'company_id': t.get('company_id'), 'url': f"{host or _host(settings.FRESHDESK_DOMAIN)}/a/tickets/{t['id']}",
             'opened_at': t.get('created_at') or '', 'resolved_at': stats.get('resolved_at') or stats.get('closed_at') or '',
             'first_response_at': stats.get('first_responded_at') or ''}
 
@@ -223,11 +280,13 @@ TICKET_VERSION = 2
 class Freshdesk:
     """Freshdesk v2. Reads for sync; writes only for actions a user clicks in the app."""
 
-    def __init__(self):
-        if not fd_configured():
-            raise HTTPException(503, missing_message('Freshdesk'))
-        token = base64.b64encode(f'{fd_key()}:X'.encode()).decode()
-        self.base = f'{_host(settings.FRESHDESK_DOMAIN)}/api/v2'
+    def __init__(self, c: Creds):
+        if not c.fd_ok:
+            raise HTTPException(503, c.fd_message or OWN_MISSING.format(label='Freshdesk'))
+        self.c = c
+        token = base64.b64encode(f'{c.fd_key}:X'.encode()).decode()
+        self.host = _host(c.fd_domain)
+        self.base = f'{self.host}/api/v2'
         self.client = httpx.AsyncClient(timeout=30, headers={'Authorization': f'Basic {token}', 'Content-Type': 'application/json'})
 
     async def close(self):
@@ -243,8 +302,10 @@ class Freshdesk:
                 await asyncio.sleep(min(float(r.headers.get('Retry-After') or 2), 10))
                 continue
             if r.status_code in (401, 403):
-                crm_vault.expire()  # a rotated key in Key Vault is picked up on the next call
-                raise HTTPException(502, 'Freshdesk refused the API key. Check the freshdesk-api-key secret in Key Vault.' if r.status_code == 401 else FD_DENIED)
+                if self.c.shared:
+                    crm_vault.expire()  # a rotated key in Key Vault is picked up on the next call
+                where = 'Check the freshdesk-api-key secret in Key Vault.' if self.c.shared else 'Update it in Settings → Connections.'
+                raise HTTPException(502, f'Freshdesk refused the API key. {where}' if r.status_code == 401 else FD_DENIED)
             if r.status_code == 404:
                 raise HTTPException(404, 'That Freshdesk ticket was not found.')
             if r.status_code == 400:
@@ -269,7 +330,7 @@ class Freshdesk:
             for page in range(1, MAX_TICKET_PAGES + 1):  # Freshdesk serves at most 300 pages per query
                 rows = await self.call('GET', '/tickets', params={**q, 'updated_since': since or '2015-01-01T00:00:00Z', 'order_by': 'updated_at', 'order_type': 'desc', 'per_page': 100, 'page': page, 'include': 'requester,stats'})
                 for t in rows or []:
-                    out[t['id']] = shape_ticket(t)
+                    out[t['id']] = shape_ticket(t, self.host)
                 if len(rows or []) < 100:
                     break
         return list(out.values())
@@ -278,7 +339,7 @@ class Freshdesk:
         t = await self.call('GET', f'/tickets/{int(ticket_id)}', params={'include': 'conversations,requester,stats'})
         convs = [{'id': c['id'], 'body': (c.get('body_text') or '')[:20000], 'from': c.get('from_email') or '', 'private': bool(c.get('private')),
                   'incoming': bool(c.get('incoming')), 'created_at': c.get('created_at') or '', 'source': c.get('source')} for c in t.get('conversations') or []]
-        return {**shape_ticket(t), 'description': (t.get('description_text') or '')[:20000], 'conversations': convs, 'tags': t.get('tags') or [], 'cc_emails': t.get('cc_emails') or []}
+        return {**shape_ticket(t, self.host), 'description': (t.get('description_text') or '')[:20000], 'conversations': convs, 'tags': t.get('tags') or [], 'cc_emails': t.get('cc_emails') or []}
 
     async def reply(self, ticket_id, body):
         return await self.call('POST', f'/tickets/{int(ticket_id)}/reply', json={'body': as_html(body)})
@@ -287,13 +348,13 @@ class Freshdesk:
         return await self.call('POST', f'/tickets/{int(ticket_id)}/notes', json={'body': as_html(body), 'private': bool(private)})
 
     async def update(self, ticket_id, changes):
-        return shape_ticket(await self.call('PUT', f'/tickets/{int(ticket_id)}', json=changes))
+        return shape_ticket(await self.call('PUT', f'/tickets/{int(ticket_id)}', json=changes), self.host)
 
     async def create(self, email, subject, description, priority, status, company_id=None):
         body = {'email': email, 'subject': subject, 'description': as_html(description), 'priority': int(priority), 'status': int(status)}
         if company_id:
             body['company_id'] = int(company_id)
-        return shape_ticket(await self.call('POST', '/tickets', json=body))
+        return shape_ticket(await self.call('POST', '/tickets', json=body), self.host)
 
 
 def as_html(text):
@@ -393,14 +454,15 @@ async def sync(owner, customer, full=False):
     account_id = customer.get('crm_account_id') or ''
     if not account_id:
         return None
-    await ensure()
+    c = await creds(owner)
     snap = await read_snapshot(owner, customer['id'])
-    if snap and snap.get('account', {}).get('id') != str(account_id):
+    # A snapshot from another account, or from a different CRM (domain changed), is not reused.
+    if snap and (snap.get('account', {}).get('id') != str(account_id) or snap.get('crm_domain', c.fs_domain) != c.fs_domain):
         snap = None
     started = _now()
     incremental = not full and bool(snap) and _age_hours(snap.get('full_at')) < FULL_EVERY_HOURS
     since = _minus(snap['synced_at'], 10) if incremental else None
-    fs = Freshsales()
+    fs = Freshsales(c)
     try:
         account, contacts, deals = await fs.account(account_id, since)
     finally:
@@ -418,8 +480,8 @@ async def sync(owner, customer, full=False):
     ticket_error = ''
     tickets_synced_at = snap.get('tickets_synced_at', '') if have_history else ''
     ticket_version = TICKET_VERSION if have_history else (snap or {}).get('ticket_version', 0)
-    if fd_configured():
-        fd = Freshdesk()
+    if c.fd_ok:
+        fd = Freshdesk(c)
         try:
             if company_ids is None:
                 company_ids = await fd.companies_for(domains)
@@ -433,10 +495,10 @@ async def sync(owner, customer, full=False):
         finally:
             await fd.close()
     else:
-        ticket_error = missing_message('Freshdesk')
+        ticket_error = c.fd_message
     ticket_rows.sort(key=lambda t: t.get('updated_at') or '', reverse=True)
     data = {'account': account, 'contacts': contacts, 'deals': deals, 'tickets': ticket_rows[:MAX_TICKETS], 'tickets_error': ticket_error,
-            'tickets_synced_at': tickets_synced_at, 'ticket_version': ticket_version,
+            'tickets_synced_at': tickets_synced_at, 'ticket_version': ticket_version, 'crm_domain': c.fs_domain,
             'company_ids': company_ids or [], 'domains': domains, 'synced_at': started,
             'full_at': snap.get('full_at') if incremental else started, 'mode': 'incremental' if incremental else 'full',
             'fetched_at': started}

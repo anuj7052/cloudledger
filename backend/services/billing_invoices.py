@@ -57,7 +57,8 @@ def read_text(content, extension):
     return ""
 
 
-async def extract_invoice(content, extension):
+async def extract_invoice(content, extension, ocr=None):
+    """ocr: (endpoint, key) of the workspace (workspace_config.ocr), or None for no OCR."""
     try:
         text = await asyncio.to_thread(read_text, content, extension)
     except Exception:
@@ -66,9 +67,9 @@ async def extract_invoice(content, extension):
         return {"method": "embedded_text", "suggestions": suggestions(text)}, "Review extracted suggestions against the original document. Only the first 10 PDF pages / 500 spreadsheet rows were inspected."
     if extension in (".csv", ".xlsx"):
         return {"method": "manual", "suggestions": {}}, "No readable invoice totals were extracted. Enter and verify the amounts manually."
-    if not ocr_configured():
-        return {"method": "manual", "suggestions": {}}, "Document saved. Scanned-image OCR requires Azure Document Intelligence configuration; enter totals manually for now."
-    result = await analyze_document(content)
+    if not ocr:
+        return {"method": "manual", "suggestions": {}}, "Document saved. Scanned-image OCR needs Azure Document Intelligence: connect it in Settings → Connections, or enter totals manually."
+    result = await analyze_document(content, ocr)
     if result is None:
         return {"method": "manual", "suggestions": {}}, "Document saved, but OCR did not complete. Download the original and enter the amounts manually."
     if result == "invalid":
@@ -91,20 +92,19 @@ async def extract_invoice(content, extension):
     return {"method": "azure_invoice_ocr", "suggestions": values, "confidence": confidence}, "OCR suggestions require review. Multiple invoices in one file must be uploaded separately."
 
 
-def ocr_configured():
-    return bool(settings.BILLING_OCR_ENDPOINT and settings.BILLING_OCR_KEY)
-
-
-async def analyze_document(content, model="prebuilt-invoice"):
-    """Run Azure Document Intelligence. Returns analyzeResult, None on failure,
-    or "invalid" when the configured endpoint is not an Azure AI endpoint."""
-    endpoint = settings.BILLING_OCR_ENDPOINT.rstrip("/")
+async def analyze_document(content, ocr, model="prebuilt-invoice"):
+    """Run Azure Document Intelligence with the workspace's (endpoint, key). Returns
+    analyzeResult, None on failure, or "invalid" when the endpoint is not an Azure AI endpoint."""
+    if not ocr:
+        return None
+    endpoint, key = ocr
+    endpoint = endpoint.rstrip("/")
     parsed = urlparse(endpoint)
     if parsed.scheme != "https" or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in {"", "/"} or not (parsed.hostname or "").endswith((".cognitiveservices.azure.com", ".api.cognitive.microsoft.com")):
         return "invalid"
     try:
         async with httpx.AsyncClient(timeout=25) as client:
-            headers = {"Ocp-Apim-Subscription-Key": settings.BILLING_OCR_KEY, "Content-Type": "application/octet-stream"}
+            headers = {"Ocp-Apim-Subscription-Key": key, "Content-Type": "application/octet-stream"}
             response = await client.post(endpoint + f"/documentintelligence/documentModels/{model}:analyze", params={"api-version": "2024-11-30", "pages": "1-10"}, headers=headers, content=content)
             response.raise_for_status()
             operation = response.headers.get("operation-location", "")
@@ -112,7 +112,7 @@ async def analyze_document(content, model="prebuilt-invoice"):
             if op.scheme != "https" or op.netloc != parsed.netloc:
                 raise ValueError("Invalid operation location")
             for _ in range(20):
-                response = await client.get(operation, headers={"Ocp-Apim-Subscription-Key": settings.BILLING_OCR_KEY})
+                response = await client.get(operation, headers={"Ocp-Apim-Subscription-Key": key})
                 response.raise_for_status()
                 result = response.json()
                 if result.get("status") == "failed":

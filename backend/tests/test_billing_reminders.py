@@ -19,7 +19,7 @@ async def test_pending_by_month_and_test_mail_only_after_approval(db, monkeypatc
     item = data['items'][0]
     assert item['total_due'] == '1100.00' and [m['period'] for m in item['months']] == ['2026-08', '2026-09']
     sent = []
-    monkeypatch.setattr(routes, 'send_mail', lambda to, s, b: sent.append((to, s, b)))
+    monkeypatch.setattr(routes, 'send_mail', lambda sender, to, s, b: sent.append((to, s, b)))
     assert not sent  # listing never sends
     r = await routes.approve_and_send(c['id'], routes.ApproveInput(), U, db)
     assert r['to'] == 'tester@foetron.com' and sent[0][0] == 'tester@foetron.com' and 'ap@dueco.in' in sent[0][1] and 'I-8' in sent[0][2]
