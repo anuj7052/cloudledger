@@ -161,6 +161,43 @@ async def item_file(item_id: str, index: int, user=Depends(get_current_user), db
                     headers={'Content-Disposition': f"attachment; filename*=UTF-8''{_quote(files[index]['name'], safe='')}", 'Cache-Control': 'no-store'})
 
 
+REREAD_BATCH = 25
+
+
+@router.post('/mail-import/{item_id}/reread')
+async def reread_item(item_id: str, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    """Read an imported bill's amounts again from its archived file (only while it is "to check")."""
+    owner = user['account_id']
+    item = await item_for(db, owner, item_id)
+    out = await importer.reread(db, owner, item, await workspace_config.ocr(owner))
+    await db.commit()
+    return {**out, 'item': shaped(await item_for(db, owner, item_id))}
+
+
+@router.post('/mail-import/reread-all')
+async def reread_all(after: str = '', customer_id: str = '', user=Depends(require_workspace_admin), db=Depends(get_db)):
+    """Re-read every imported bill still "to check", a batch at a time. Pass the returned
+    `next` as `after` to continue; `next` is empty when all are done."""
+    owner = user['account_id']
+    async with db.execute("SELECT * FROM billing_mail_items WHERE owner_id=? AND kind='invoice' AND status IN ('review','approved') AND id>? AND (?='' OR customer_id=?) ORDER BY id LIMIT ?", (owner, after, customer_id, customer_id, REREAD_BATCH + 1)) as cursor:
+        items = await cursor.fetchall()
+    more = len(items) > REREAD_BATCH
+    items = items[:REREAD_BATCH]
+    ocr = await workspace_config.ocr(owner)
+    counts = {}
+    for item in items:
+        try:
+            result = (await importer.reread(db, owner, item, ocr))['result']
+        except Exception:
+            log.exception('Re-reading mail item failed')
+            result = 'failed'
+        counts[result] = counts.get(result, 0) + 1
+        await db.commit()
+    await ledger.audit(db, owner, user['user_id'], 'mail_item', 'reread', 'reread', {}, counts)
+    await db.commit()
+    return {'counts': counts, 'next': items[-1]['id'] if more and items else ''}
+
+
 @router.post('/mail-import/{item_id}/approve')
 async def approve(item_id: str, user=Depends(require_workspace_admin), db=Depends(get_db)):
     owner = user['account_id']

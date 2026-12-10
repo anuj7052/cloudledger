@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { Building2, CheckCheck, CheckCircle2, ChevronDown, Download, ExternalLink, Link2, Unlink, FileCheck2, FileSpreadsheet, Inbox, Loader2, Mail, Receipt, RefreshCw, Undo2, UserPlus, X } from 'lucide-react';
+import { Building2, CheckCheck, CheckCircle2, ChevronDown, Download, ExternalLink, Link2, Unlink, FileCheck2, FileSpreadsheet, Inbox, ScanText, Loader2, Mail, Receipt, RefreshCw, Undo2, UserPlus, X } from 'lucide-react';
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
 import { downloadBlob } from '../../utils/csv';
@@ -77,6 +77,20 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
     setBusy(key); setError('');
     try { const r = await fn(); if (done) toast.success(typeof done === 'function' ? done(r) : done); await load(); onChanged?.(); } catch (e) { setError(errorMessage(e)); } finally { setBusy(''); }
   };
+  const REREAD = { updated: 'amount updated', unchanged: 'already right', not_read: 'still not readable', kept: 'already checked, kept', no_file: 'file missing', failed: 'failed' };
+  const rereadSummary = counts => Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `${n} ${REREAD[k] || k}`).join(', ') || 'No imported bills to read';
+  const rereadAll = () => window.confirm('Read the amounts of imported bills again with the improved reader? Only bills still marked “to check” change; bills you checked or edited keep their amounts.')
+    && act('reread', async () => {
+      const total = {};
+      let after = '';
+      do {
+        const r = await api.rereadAllMailItems(after, customerId);
+        for (const [k, n] of Object.entries(r.counts)) total[k] = (total[k] || 0) + n;
+        after = r.next;
+      } while (after);
+      return total;
+    }, rereadSummary);
+  const rereadOne = item => act(item.id, () => api.rereadMailItem(item.id), r => ({ updated: `Amount updated: ${r.amount} (${r.basis === 'net' ? 'before tax' : 'with tax'})`, unchanged: 'The amount was already right', not_read: 'No amount could be read from this file', kept: 'This bill was already checked; its amount is kept', no_file: 'The saved file was not found' }[r.result] || 'Done'));
   const importNow = () => act('run', () => api.runMailImport(60), r => `Checked ${r.checked} mail${r.checked === 1 ? '' : 's'}: ${r.review} imported, ${r.unmatched} need a customer.`);
   const connect = () => act('connect', async () => { const s = await api.connectMail(); toast.success(`Mail connected: ${s.mailbox}. Reading the last 60 days…`); return api.runMailImport(60); },
     r => `Checked ${r.checked} mail${r.checked === 1 ? '' : 's'}: ${r.review} imported, ${r.unmatched} need a customer.`);
@@ -100,6 +114,7 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
       </button>
       {canEdit && <div className="flex items-center gap-2">
         {open && (counts.review || 0) > 1 && !customerId && <button type="button" className={btn} disabled={!!busy} onClick={() => window.confirm(`Approve all ${counts.review} imported items? Bills become recorded.`) && act('all', api.approveAllMailItems, r => `${r.approved} approved`)}><CheckCheck className="h-3.5 w-3.5" />Approve all</button>}
+        {canEdit && (counts.review || counts.approved) > 0 && <button type="button" className={btn} disabled={!!busy} onClick={rereadAll} title="Read amounts of imported bills again (only bills still to check change)">{busy === 'reread' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanText className="h-3.5 w-3.5" />}{busy === 'reread' ? 'Reading amounts…' : 'Read amounts again'}</button>}
         {sync.connected && <button type="button" className={btn} disabled={!!busy} onClick={importNow}>{busy === 'run' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}{busy === 'run' ? 'Reading mail…' : 'Check mail now'}</button>}
         {data && (sync.connected
           ? <button type="button" className={btn} disabled={!!busy} onClick={disconnect} title="Stop reading this mailbox">{busy === 'disconnect' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Unlink className="h-3.5 w-3.5" />}Disconnect mail</button>
@@ -138,6 +153,7 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
               {(item.fields?.stored || []).map((f, i) => <button key={f.path} type="button" className={btn} title={`Saved copy in billing storage (${f.stored === 'app_disk' ? 'app disk, moves to Blob automatically' : 'Blob'})`} onClick={() => api.downloadMailItemFile(item.id, i).then(b => downloadBlob(b, f.name)).catch(e => toast.error(errorMessage(e)))}><Download className="h-3 w-3" />{f.name === 'message.eml' ? 'Saved mail' : 'File'}</button>)}
               {item.web_link && <a className={btn} href={item.web_link} target="_blank" rel="noreferrer noopener" title="Open the mail in Outlook"><ExternalLink className="h-3 w-3" />Mail</a>}
               {link && item.status !== 'undone' && <Link className={btn} to={link} title="Open the record to check or correct it">Open &amp; edit</Link>}
+              {canEdit && item.kind === 'invoice' && item.fields?.entry_id && ['review', 'approved'].includes(item.status) && <button type="button" className={btn} disabled={!!busy} onClick={() => rereadOne(item)} title="Read this bill's amount again from the saved file">{busy === item.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <ScanText className="h-3 w-3" />}Read amount again</button>}
               {canEdit && item.status === 'review' && <button type="button" className={primary} disabled={!!busy} onClick={() => act(item.id, () => api.approveMailItem(item.id), 'Approved')}>{busy === item.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}Approve</button>}
               {canEdit && ['review', 'approved'].includes(item.status) && <button type="button" className={btn} disabled={!!busy} onClick={() => window.confirm('Undo this import? What it created (PO, bill, files, new customer) is removed; your own edits to existing records stay.') && act(item.id, () => api.undoMailItem(item.id), 'Import undone')}><Undo2 className="h-3 w-3" />Undo</button>}
               {canEdit && item.status === 'unmatched' && <><Assign item={item} customers={customers} onDone={() => { load(); onChanged?.(); }} /><button type="button" className={btn} disabled={!!busy} onClick={() => act(item.id, () => api.ignoreMailItem(item.id), 'Ignored')}><X className="h-3 w-3" />Ignore</button></>}

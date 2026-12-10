@@ -196,3 +196,43 @@ async def test_mail_connects_and_disconnects_and_reads_only_the_connected_mailbo
         await routes.run_import(None, admin, db, 'tok-anuj')
     async with db.execute("SELECT action FROM billing_changes WHERE owner_id=1 AND entity_type='mail_connection' ORDER BY created_at") as cur:
         assert [r[0] for r in await cur.fetchall()] == ['connect', 'disconnect']
+
+
+@pytest.mark.asyncio
+async def test_read_amounts_again_updates_only_bills_still_to_check(db, store, monkeypatch):  # noqa: F811
+    from routers import billing_mail_import as mail_routes
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme Retail Pvt Ltd', contact_email='ravi@acmeretail.in'), USER, db)
+    await ledger_routes.create_workload(c['id'], ledger_routes.WorkloadInput(name='Prod'), USER, db)
+    monkeypatch.setattr(importer, 'read_document', reader({'Invoice A-1.pdf': ('', {'invoice_number': 'A-1'}), 'Invoice B-2.pdf': ('', {'invoice_number': 'B-2'}),
+                                                             'Invoice C-3.pdf': ('', {'invoice_number': 'C-3'})}))
+    graph = FakeGraph([msg('m1', 'Invoice', 'anuj@foetron.com', to='ravi@acmeretail.in'), msg('m2', 'Invoice', 'anuj@foetron.com', to='ravi@acmeretail.in'),
+                       msg('m3', 'Invoice', 'anuj@foetron.com', to='ravi@acmeretail.in')],
+                      files={('m1', 'a1'): ('Invoice A-1.pdf', b'%PDF-a'), ('m2', 'a2'): ('Invoice B-2.pdf', b'%PDF-b'), ('m3', 'a3'): ('Invoice C-3.pdf', b'%PDF-c')})
+    await importer.run(db, 1, graph)
+    items = {i['filename']: i for i in (await mail_routes.list_items('', '', USER, db))['items']}
+    entry = lambda f: items[f]['fields']['entry_id']
+
+    async def download(owner, folder, path):
+        return store[path]
+    monkeypatch.setattr(importer.blob, 'download', download)
+    # The new reader finds the amounts now; C-3 was already checked by someone and is kept.
+    monkeypatch.setattr(importer, 'read_document', reader({'Invoice A-1.pdf': ('', {'invoice_number': 'A-1', 'net_amount': '1000.00', 'tax_amount': '180.00'}),
+                                                             'Invoice B-2.pdf': ('', {'invoice_number': 'B-2'}), 'Invoice C-3.pdf': ('', {'net_amount': '9.00'})}))
+    await db.execute("UPDATE billing_ledger SET status='recorded', customer_amount='777' WHERE id=?", (entry('Invoice C-3.pdf'),))
+    await db.commit()
+    one = await mail_routes.reread_item(items['Invoice A-1.pdf']['id'], USER, db)
+    assert one['result'] == 'updated' and 'INR 1000.00 (net)' in one['item']['detail']
+    row = await ledger_routes.ledger.one(db, 'SELECT customer_amount, amount_basis, status FROM billing_ledger WHERE id=?', (entry('Invoice A-1.pdf'),))
+    assert (row['customer_amount'], row['amount_basis'], row['status']) == ('1000.00', 'net', 'needs_review')
+    doc = await ledger_routes.ledger.one(db, "SELECT net_amount, tax_amount FROM billing_documents WHERE filename='Invoice A-1.pdf'", ())
+    assert (doc['net_amount'], doc['tax_amount']) == ('1000.00', '180.00')
+    everything = await mail_routes.reread_all('', c['id'], USER, db)
+    assert (await mail_routes.reread_all('', 'someone-else', USER, db))['counts'] == {}
+    assert everything['counts'] == {'unchanged': 1, 'not_read': 1, 'kept': 1} and everything['next'] == ''
+    kept = await ledger_routes.ledger.one(db, 'SELECT customer_amount FROM billing_ledger WHERE id=?', (entry('Invoice C-3.pdf'),))
+    assert kept['customer_amount'] == '777'
+
+
+def test_eml_text_reads_body():
+    raw = b'Subject: Invoice for Nov\r\nContent-Type: text/plain\r\n\r\nInvoice amount INR 1,18,000 due by 30 Nov.'
+    assert importer.invoices.amounts(importer.eml_text(raw))['total_amount'] == '118000.00'

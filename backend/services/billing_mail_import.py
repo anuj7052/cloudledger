@@ -21,6 +21,7 @@ import re
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import quote
 
@@ -672,3 +673,80 @@ async def undo(db, owner, item):
                 removed.append(kind)
         await ledger.audit(db, owner, ACTOR, kind if kind != 'service_fields' else 'service', key, 'undo', c, {'mail_item': item['id']})
     return removed
+
+
+def eml_text(raw):
+    """Subject and plain-text body of an archived .eml (for amounts written in the mail)."""
+    import email
+    from email import policy
+    try:
+        msg = email.message_from_bytes(raw, policy=policy.default)
+        body = msg.get_body(preferencelist=('plain', 'html'))
+        text = body.get_content() if body else ''
+        if body is not None and body.get_content_type() == 'text/html':
+            text = re.sub(r'<[^>]+>', ' ', text)
+        return f"{msg.get('subject') or ''}\n{text[:20000]}"
+    except Exception:
+        return ''
+
+
+async def reread(db, owner, item, ocr=None):
+    """Read the amounts of an imported bill again from its archived file.
+
+    Only bills still marked "to check" are changed; a bill someone has checked or
+    edited keeps its values. Returns {'result': updated|unchanged|not_read|kept|no_file|not_bill, ...}."""
+    fields = json.loads(item['fields'] or '{}')
+    entry_id = fields.get('entry_id')
+    if item['kind'] != 'invoice' or not entry_id:
+        return {'result': 'not_bill'}
+    stored = fields.get('stored') or []
+    files = [f for f in stored if not f['path'].endswith('.eml')]
+    if not files:
+        return {'result': 'no_file'}
+    entry = await ledger.one(db, 'SELECT * FROM billing_ledger WHERE owner_id=? AND id=?', (owner, entry_id))
+    if not entry:
+        return {'result': 'no_file'}
+    if entry['status'] != 'needs_review':
+        return {'result': 'kept'}
+
+    def folder(path):
+        return path.split('/')[1].removeprefix('customer-') if path.count('/') >= 2 else ''
+    try:
+        content = await blob.download(owner, folder(files[0]['path']), files[0]['path'])
+    except HTTPException:
+        return {'result': 'no_file'}
+    filename = files[0]['name']
+    _, found = await read_document('invoice', content, Path(filename).suffix.lower(), filename, ocr)
+    if not (found.get('net_amount') or found.get('total_amount')):
+        eml = next((f for f in stored if f['path'].endswith('.eml')), None)
+        if eml:
+            try:
+                for k, v in invoices.amounts(eml_text(await blob.download(owner, folder(eml['path']), eml['path']))).items():
+                    found.setdefault(k, v)
+            except HTTPException:
+                pass
+    amount = found.get('net_amount') or found.get('total_amount')
+    if not amount:
+        return {'result': 'not_read'}
+    basis = 'net' if found.get('net_amount') else 'gross'
+    column = 'distributor_amount' if entry['distributor'] else 'customer_amount'
+    currency = found.get('currency') if re.fullmatch(r'[A-Z]{3}', found.get('currency') or '') else entry['currency']
+    number = (found.get('invoice_number') or '').strip()[:200]
+    number_col = 'distributor_invoice' if entry['distributor'] else 'invoice_number'
+    before = {column: entry[column], 'amount_basis': entry['amount_basis'], 'currency': entry['currency'], number_col: entry[number_col]}
+    after = {column: amount, 'amount_basis': basis, 'currency': currency, number_col: entry[number_col] or number}
+    same_amount = entry[column] not in (None, '') and Decimal(str(entry[column])) == Decimal(amount)
+    if same_amount and all(after[k] == before[k] for k in after if k != column):
+        return {'result': 'unchanged', 'amount': amount, 'basis': basis}
+    await db.execute(f"UPDATE billing_ledger SET {column}=?,amount_basis=?,currency=?,{number_col}=?,updated_by=?,updated_at=CURRENT_TIMESTAMP,revision=revision+1 WHERE owner_id=? AND id=? AND status='needs_review'",
+                     (amount, basis, currency, after[number_col], ACTOR, owner, entry_id))
+    await ledger.audit(db, owner, ACTOR, 'entry', entry_id, 'update', before, {**after, 'source': 'mail re-read'})
+    docs = [c['id'] for c in json.loads(item['created'] or '[]') if c.get('type') == 'document']
+    for doc in docs:
+        await db.execute("UPDATE billing_documents SET net_amount=?,tax_amount=?,currency=?,invoice_number=CASE WHEN invoice_number='' THEN ? ELSE invoice_number END WHERE owner_id=? AND id=? AND status<>'confirmed'",
+                         (found.get('net_amount') or amount, found.get('tax_amount'), currency, number, owner, doc))
+    who = f"{entry['distributor']} bill" if entry['distributor'] else 'Customer bill'
+    detail = f"{who} {after[number_col] or '(no number read)'} for {entry['period']}, amount {currency} {amount} ({basis}). Amounts read again. Marked “to check”."
+    new_fields = {**fields, **{k: v for k, v in found.items() if k in ('net_amount', 'tax_amount', 'total_amount', 'currency', 'invoice_number')}}
+    await db.execute('UPDATE billing_mail_items SET detail=?,fields=? WHERE owner_id=? AND id=?', (detail[:2000], json.dumps(new_fields, default=str)[:20000], owner, item['id']))
+    return {'result': 'updated', 'amount': amount, 'basis': basis, 'before': entry[column]}

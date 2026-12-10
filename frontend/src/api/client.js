@@ -931,6 +931,8 @@ export const attachMailToService = async (serviceId, messageId, kind = 'approval
 // Mail auto-import: POs, BOQs, bills and approvals from Outlook, each kept for review.
 export const getMailImport = (params = {}) => api.get('/billing/mail-import', { params }).then(r => r.data);
 export const runMailImport = async (days = 60) => api.post('/billing/mail-import/run', { days }, { headers: await mailHeaders(), timeout: 240000 }).then(r => r.data);
+export const rereadMailItem = id => api.post(`/billing/mail-import/${encodeURIComponent(id)}/reread`, null, { timeout: 120000 }).then(r => r.data);
+export const rereadAllMailItems = (after = '', customerId = '') => api.post('/billing/mail-import/reread-all', null, { params: { after, customer_id: customerId }, timeout: 600000 }).then(r => r.data);
 export const approveMailItem = id => api.post(`/billing/mail-import/${encodeURIComponent(id)}/approve`).then(r => r.data);
 export const approveAllMailItems = () => api.post('/billing/mail-import/approve-all').then(r => r.data);
 export const undoMailItem = id => api.post(`/billing/mail-import/${encodeURIComponent(id)}/undo`).then(r => r.data);
