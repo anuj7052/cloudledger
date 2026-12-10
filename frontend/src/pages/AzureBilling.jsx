@@ -204,7 +204,7 @@ function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
         </form>
       </Modal>}
       {reviewDoc && <Modal title={reviewDoc.status === 'needs_review' ? 'Check amounts' : 'Edit amounts'} subtitle={`${reviewDoc.filename} · ${TYPES[reviewDoc.kind]}`} icon={FileText} onClose={() => setReview('')}
-        footer={canEdit && reviewDoc.status !== 'void' ? <button className="text-xs text-rose-400 hover:underline" disabled={busy} onClick={() => { if (window.confirm('Exclude this bill from totals? The original document is kept.')) run(async () => { await api.excludeBillingDocument(reviewDoc.id); refresh(); }); }}>Exclude this bill from totals</button> : null}>
+        footer={canEdit && reviewDoc.status !== 'void' ? <span className="flex items-center gap-4"><button className="text-xs text-rose-400 hover:underline" disabled={busy} onClick={() => { if (window.confirm('Exclude this bill from totals? The original document is kept.')) run(async () => { await api.excludeBillingDocument(reviewDoc.id); refresh(); }); }}>Exclude this bill from totals</button><DeleteDocButton doc={reviewDoc} busy={busy} run={run} onDone={() => { setReview(''); refresh(); }} /></span> : canEdit ? <DeleteDocButton doc={reviewDoc} busy={busy} run={run} onDone={() => { setReview(''); refresh(); }} /> : null}>
         <Review document={reviewDoc} onSaved={refresh} />
         {reviewDoc.extraction_message && <p className="mt-4 rounded-lg bg-slate-800/40 px-3 py-2 text-xs leading-5 text-slate-400">{reviewDoc.extraction_message}</p>}
       </Modal>}
@@ -269,4 +269,9 @@ export default function AzureBilling() {
     <CustomerDirectory customers={customers} summary={summary} canEdit={canDelete} busy={busy} onAdd={() => { setAdding(v => !v); window.scrollTo({ top: 0, behavior: 'smooth' }); }} onImport={() => setImporting(v => !v)} onExport={exportCsv} onDelete={onDelete} />
     <p className="flex items-center gap-2 text-xs text-slate-500"><Settings size={14} />{settings.can_edit ? 'You can manage customers and bills.' : 'You have read-only access.'} Storage and extraction settings are separate from your billing records.</p>
   </BillingPage>;
+}
+
+
+function DeleteDocButton({ doc, busy, run, onDone }) {
+  return <button className="inline-flex items-center gap-1 text-xs font-medium text-rose-500 hover:underline" disabled={busy} onClick={() => { if (window.confirm(`Delete ${doc.filename}? The bill and its uploaded file are removed for good. This cannot be undone.`)) run(async () => { await api.deleteBillingDocument(doc.id); onDone(); }); }}>Delete bill</button>;
 }

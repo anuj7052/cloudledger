@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, Archive, ChevronDown, FileSpreadsheet, Filter, History, Info, Layers, Loader2, Pencil, Plus, RotateCcw, Search, StickyNote, X } from 'lucide-react';
+import { AlertTriangle, Archive, ChevronDown, FileSpreadsheet, Filter, History, Info, Layers, Loader2, Pencil, Plus, RotateCcw, Search, StickyNote, Trash2, X } from 'lucide-react';
 import { Bar, CartesianGrid, Cell, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
@@ -69,7 +69,7 @@ function Editor({ editing, onSave, onCancel, busy }) {
     e.preventDefault();
     const result = {};
     for (const [field] of fields[kind]) result[field] = field.endsWith('_amount') ? (value[field] === '' || value[field] == null ? null : value[field]) : value[field] || '';
-    if (kind === 'entry') { result.amount_basis = value.amount_basis; result.status = value.status; result.billing_type = value.billing_type || 'Azure usage'; }
+    if (kind === 'entry') { result.amount_basis = value.amount_basis; result.status = value.status; result.billing_type = value.billing_type || 'Azure usage'; result.cost_scope = value.cost_scope === 'tenant' ? 'tenant' : 'subscription'; }
     result.revision = value.revision || 1;
     onSave(result);
   };
@@ -82,6 +82,7 @@ function Editor({ editing, onSave, onCancel, busy }) {
           ? <label key={field} className="text-xs text-slate-400 sm:col-span-2">{label}<textarea rows={2} className={`${input} h-auto py-2`} value={value[field] ?? ''} onChange={e => setValue({ ...value, [field]: e.target.value })} /></label>
           : <label key={field} className="text-xs text-slate-400">{label}<input className={input} type={type || 'text'} step={type === 'number' ? '.0001' : undefined} required={['name', 'period', 'currency'].includes(field)} value={value[field] ?? ''} onChange={e => setValue({ ...value, [field]: field === 'currency' ? e.target.value.toUpperCase() : e.target.value })} /></label>)}</div>
         {kind === 'entry' && <div className="grid gap-3 sm:grid-cols-2"><label className="text-xs text-slate-400">Amounts are<select className={input} value={value.amount_basis} onChange={e => setValue({ ...value, amount_basis: e.target.value })}><option value="unspecified">Not confirmed from source</option><option value="net">Before tax</option><option value="gross">Including tax</option></select></label><label className="text-xs text-slate-400">Status<select className={input} value={value.status} onChange={e => setValue({ ...value, status: e.target.value })}><option value="recorded">Recorded — counted in totals</option><option value="needs_review">Needs review — left out of totals</option></select></label></div>}
+        {kind === 'entry' && <label className="flex items-start gap-2 rounded-lg border border-slate-800 bg-slate-950/40 p-3 text-xs text-slate-300"><input type="checkbox" className="mt-0.5" checked={value.cost_scope === 'tenant'} onChange={e => setValue({ ...value, cost_scope: e.target.checked ? 'tenant' : 'subscription' })} /><span><span className="font-medium text-slate-100">Distributor amount covers the whole tenant</span><span className="block text-slate-500">One distributor invoice for all subscriptions. It is shared across this month’s bills by what each was billed, so each subscription shows its fair cost and profit.</span></span></label>}
       </form>
     </Modal>
   );
@@ -112,9 +113,11 @@ function unify(data, extras, credits) {
   for (const r of data.entries) {
     const countable = !r.archived && !r.workload_archived && r.status !== 'needs_review';
     rows.push({ kind: 'entry', id: r.id, period: r.period, currency: r.currency || 'INR', sub: r.workload_id, distributor: r.distributor || '', countable, archived: !!(r.archived || r.workload_archived), review: r.status === 'needs_review', pay: payStatus(r),
-      billed: r.customer_amount == null ? null : Number(r.customer_amount), cost: r.distributor_amount == null ? null : Number(r.distributor_amount), credit: 0,
+      billed: r.customer_amount == null ? null : Number(r.customer_amount), cost: (r.allocated_cost ?? r.distributor_amount) == null ? null : Number(r.allocated_cost ?? r.distributor_amount), credit: 0,
       received: r.received_amount == null ? null : Number(r.received_amount), text: `${r.workload} ${r.invoice_number} ${r.payment_status} ${r.distributor || ''} ${r.distributor_invoice || ''} ${r.billing_type || ''} ${r.notes || ''}`, raw: r });
   }
+  // Whole-tenant distributor cost for a month with no bill to share it with.
+  for (const t of data.tenant_costs || []) if (Number(t.unallocated) > 0) rows.push({ kind: 'tenant', id: `tenant-${t.period}-${t.currency}`, period: t.period, currency: t.currency || 'INR', sub: '', distributor: '', countable: true, pay: '', billed: 0, cost: Number(t.unallocated), credit: 0, received: null, text: 'whole tenant distributor cost', raw: t });
   for (const x of extras) rows.push({ kind: 'extra', id: x.id, period: x.period, currency: x.currency || 'INR', sub: '', distributor: x.distributor || '', countable: true, pay: x.payment_state === 'paid' ? 'paid' : x.payment_state === 'partly_paid' ? 'partial' : 'unpaid', billed: Number(x.amount || 0), cost: x.distributor_amount == null ? 0 : Number(x.distributor_amount), credit: 0, received: x.received_amount == null ? null : Number(x.received_amount), text: `${x.charge_type} ${x.description} ${x.invoice_number} ${x.notes || ''} ${x.distributor || ''}`, raw: x });
   for (const c of credits) rows.push({ kind: 'cn', id: c.id, period: c.period, currency: c.currency || 'INR', sub: c.workload_id || '', distributor: c.distributor || '', countable: true, pay: '', billed: 0, cost: 0, credit: Number(c.amount || 0), received: null, text: `${c.cn_number} ${c.reason} ${c.distributor} ${c.notes || ''}`, raw: c });
   return rows;
@@ -329,8 +332,19 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
                         <td className="px-3 py-2 text-right text-slate-600">—</td><td className="px-3 py-2"><span className="rounded-full bg-violet-500/10 px-2 py-0.5 text-[11px] font-medium text-violet-500">Credit</span></td><td />
                       </tr>;
                     }
+                    if (r.kind === 'tenant') {
+                      const t = r.raw;
+                      return <tr key={r.id} className="border-b border-slate-800/60 bg-sky-500/5">
+                        <td className="px-3 py-2" colSpan={2}><p className="font-medium text-slate-100">Whole tenant · distributor</p><p className="text-[11px] text-slate-500">No bill this month to share it with — counted in the month’s cost</p></td>
+                        <td className="px-3 py-2 text-right text-slate-600">—</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(t.unallocated, t.currency)}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums text-rose-500">{billingMoney(-Number(t.unallocated), t.currency)}</td>
+                        <td className="px-3 py-2 text-right text-slate-600">—</td><td className="px-3 py-2"><span className="rounded-full bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-600">Tenant cost</span></td><td />
+                      </tr>;
+                    }
                     const row = r.raw;
-                    const p = row.customer_amount != null && row.distributor_amount != null ? Number(row.customer_amount) - Number(row.distributor_amount) : null;
+                    const cost = row.allocated_cost ?? row.distributor_amount;
+                    const p = row.customer_amount != null && cost != null ? Number(row.customer_amount) - Number(cost) : null;
                     const due = row.customer_amount != null && row.received_amount != null ? Number(row.customer_amount) - Number(row.received_amount) : null;
                     const many = billsBySubMonth[`${row.period}:${row.workload_id}`];
                     return (
@@ -338,11 +352,11 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
                         <td className="max-w-[16rem] px-3 py-2"><p className="truncate font-medium text-slate-100">{row.workload}{many > 1 && <span className="ml-1.5 rounded bg-slate-800 px-1.5 text-[10px] font-medium text-slate-400">{many} bills</span>}</p><p className="truncate text-[11px] text-slate-500">{row.billing_type || 'Azure usage'}{row.distributor ? ` · ${row.distributor}` : ''}{row.notes ? ' · ' : ''}{row.notes && <StickyNote className="inline h-3 w-3 text-amber-500" />}</p></td>
                         <td className="whitespace-nowrap px-3 py-2 text-slate-400">{row.invoice_number || '—'}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(row.customer_amount, row.currency)}</td>
-                        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(row.distributor_amount, row.currency)}</td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100" title={row.shared_cost ? 'Includes a share of the whole-tenant distributor cost' : undefined}>{billingMoney(cost, row.currency)}{row.shared_cost && <span className="block text-[11px] text-sky-600">{row.cost_scope === 'tenant' || Number(row.shared_cost) === Number(cost) ? 'share of tenant cost' : `incl. ${billingMoney(row.shared_cost, row.currency)} tenant share`}</span>}</td>
                         <td className={`whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums ${p == null ? 'text-slate-500' : p >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{p == null ? '—' : billingMoney(p, row.currency)}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{row.received_amount != null ? <><span className="text-slate-100">{billingMoney(row.received_amount, row.currency)}</span>{due > 0.005 && <span className="block text-[11px] text-amber-500">due {billingMoney(due, row.currency)}</span>}</> : <span className="text-slate-600">—</span>}</td>
                         <td className="px-3 py-2"><span className="flex flex-wrap gap-1">{r.archived ? <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400">Archived</span> : r.review ? <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600">To check</span> : r.pay ? <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${PAY[r.pay][1]}`}>{PAY[r.pay][0]}</span> : <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600">Recorded</span>}</span></td>
-                        <td className="whitespace-nowrap px-2 py-2.5 text-right">{canEdit && !r.archived && <button type="button" aria-label="Edit bill" title="Edit" onClick={ev => { ev.stopPropagation(); setEditing({ kind: 'entry', workload: row.workload_id, row, subName: row.workload }); }} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"><Pencil className="h-3.5 w-3.5" /></button>}</td>
+                        <td className="whitespace-nowrap px-2 py-2.5 text-right">{canEdit && !r.archived && <button type="button" aria-label="Edit bill" title="Edit" onClick={ev => { ev.stopPropagation(); setEditing({ kind: 'entry', workload: row.workload_id, row, subName: row.workload }); }} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"><Pencil className="h-3.5 w-3.5" /></button>}{canEdit && <button type="button" aria-label="Delete bill" title="Delete bill" disabled={busy} onClick={ev => { ev.stopPropagation(); if (window.confirm(`Delete this bill for ${row.workload} (${billingMonth(row.period)}${row.invoice_number ? `, ${row.invoice_number}` : ''})? This cannot be undone. Use Archive instead to keep it.`)) run(() => api.deleteBillingItem('entry', row.id)); }} className="rounded p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"><Trash2 className="h-3.5 w-3.5" /></button>}</td>
                       </tr>
                     );
                   })}

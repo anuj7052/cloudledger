@@ -190,7 +190,10 @@ async def commit_import(db, owner, actor, preview, filename, path):
     return {**summary, 'duplicate': False, 'import_id': key}
 
 
-def month_totals(entries):
+def month_totals(entries, allocation=None):
+    """allocation: (per_entry, months) from billing_allocation.allocate, so whole-tenant
+    distributor cost counts in the month and on each subscription's share."""
+    per, extra = allocation or ({}, {})
     groups = {}
     for row in entries:
         if row.get('archived') or row.get('workload_archived'):
@@ -203,12 +206,20 @@ def month_totals(entries):
             continue
         group['basis'].add(row['amount_basis'])
         for field in ('customer_amount', 'distributor_amount', 'usage_amount'):
-            if row[field] is not None:
-                group[field] = (group[field] or Decimal(0)) + Decimal(row[field])
+            value = per[row['id']]['cost'] if field == 'distributor_amount' and row.get('id') in per else (Decimal(row[field]) if row[field] is not None else None)
+            if value is not None:
+                group[field] = (group[field] or Decimal(0)) + value
+    for (period, currency), info in extra.items():
+        group = groups.get((period, currency))
+        if group is None:
+            group = groups.setdefault((period, currency), {'period': period, 'currency': currency, 'customer_amount': None, 'distributor_amount': None, 'usage_amount': None, 'review_count': 0, 'record_count': 0, 'basis': set()})
+        if info['unallocated']:
+            group['distributor_amount'] = (group['distributor_amount'] or Decimal(0)) + info['unallocated']
+        group['tenant_cost'] = str(info['tenant_cost'])
     result = []
     for group in groups.values():
         revenue, cost = group['customer_amount'], group['distributor_amount']
-        complete = all(row['distributor_amount'] is not None for row in entries
+        complete = all((per[row['id']]['cost'] if row.get('id') in per else row['distributor_amount']) is not None for row in entries
                        if (row['period'], row['currency']) == (group['period'], group['currency'])
                        and not row.get('archived') and not row.get('workload_archived')
                        and row['customer_amount'] is not None)
@@ -225,4 +236,13 @@ async def customer_ledger(db, owner, customer):
         entries = [dict(row) for row in await cursor.fetchall()]
     for row in entries:
         row['raw_cells'] = json.loads(row['raw_cells'])
-    return {'workloads': workloads, 'entries': entries, 'months': month_totals(entries)}
+    from services.billing_allocation import allocate
+    async with db.execute('SELECT period,currency,lines FROM billing_combined_bills WHERE owner_id=? AND customer_id=?', (owner, customer)) as cursor:
+        bills = [dict(row) for row in await cursor.fetchall()]
+    per, months = allocate(entries, bills)
+    for row in entries:
+        share = per.get(row['id'])
+        row['allocated_cost'] = None if not share or share['cost'] is None else str(share['cost'])
+        row['shared_cost'] = str(share['shared']) if share and share['shared'] else None
+    return {'workloads': workloads, 'entries': entries, 'months': month_totals(entries, (per, months)),
+            'tenant_costs': [{'period': p, 'currency': c, 'tenant_cost': str(v['tenant_cost']), 'unallocated': str(v['unallocated'])} for (p, c), v in sorted(months.items())]}

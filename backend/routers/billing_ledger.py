@@ -51,6 +51,9 @@ class EntryInput(BaseModel):
     billing_type: Literal[BILLING_TYPES] = 'Azure usage'
     received_amount: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4, allow_inf_nan=False)
     received_on: str = Field(default='', pattern=r'^(\d{4}-\d{2}-\d{2})?$')
+    # 'tenant': the distributor amount on this bill is for the whole tenant and is
+    # shared across the customer's subscriptions billed that month.
+    cost_scope: Literal['subscription', 'tenant'] = 'subscription'
     revision: int = Field(default=1, ge=1)
 
 
@@ -135,7 +138,7 @@ async def create_entry(workload_id: str, body: EntryInput, user=Depends(require_
         raise HTTPException(409, 'Restore this workload before adding a month.')
     # More than one bill per subscription per month is allowed (usage + RI, split invoices...).
     key = str(uuid.uuid4())
-    await db.execute(f'INSERT INTO billing_ledger(id,owner_id,customer_id,workload_id,{",".join(ledger.ENTRY_FIELDS)},distributor,distributor_invoice,billing_type,received_amount,received_on,updated_by) VALUES({",".join("?" for _ in range(20))})', (key, owner, work['customer_id'], workload_id, *values(body, ledger.ENTRY_FIELDS), body.distributor.strip(), body.distributor_invoice.strip(), body.billing_type, money_text(body.received_amount), body.received_on, user['user_id']))
+    await db.execute(f'INSERT INTO billing_ledger(id,owner_id,customer_id,workload_id,{",".join(ledger.ENTRY_FIELDS)},distributor,distributor_invoice,billing_type,received_amount,received_on,cost_scope,updated_by) VALUES({",".join("?" for _ in range(21))})', (key, owner, work['customer_id'], workload_id, *values(body, ledger.ENTRY_FIELDS), body.distributor.strip(), body.distributor_invoice.strip(), body.billing_type, money_text(body.received_amount), body.received_on, body.cost_scope, user['user_id']))
     await ledger.audit(db, owner, user['user_id'], 'entry', key, 'create', {}, body.model_dump(mode='json'))
     await db.commit()
     return await ledger.get_entity(db, owner, 'entry', key)
@@ -151,9 +154,9 @@ async def update_entry(entry_id: str, body: EntryInput, user=Depends(require_wor
     # Older screens send only some fields. Anything the caller did not send keeps
     # its stored value instead of silently resetting to the default.
     sent = body.model_fields_set
-    keep = {f: before.get(f) for f in (*ledger.ENTRY_FIELDS, 'distributor', 'distributor_invoice', 'billing_type', 'received_amount', 'received_on') if f not in sent}
+    keep = {f: before.get(f) for f in (*ledger.ENTRY_FIELDS, 'distributor', 'distributor_invoice', 'billing_type', 'received_amount', 'received_on', 'cost_scope') if f not in sent}
     body = body.model_copy(update={k: v for k, v in keep.items() if v is not None and k in EntryInput.model_fields})
-    cursor = await db.execute(f'UPDATE billing_ledger SET {",".join(field+"=?" for field in ledger.ENTRY_FIELDS)},distributor=?,distributor_invoice=?,billing_type=?,received_amount=?,received_on=?,updated_by=?,updated_at=CURRENT_TIMESTAMP,revision=revision+1 WHERE id=? AND owner_id=? AND revision=?', (*values(body, ledger.ENTRY_FIELDS), str(body.distributor).strip(), str(body.distributor_invoice).strip(), body.billing_type, money_text(body.received_amount), body.received_on or '', user['user_id'], entry_id, owner, body.revision))
+    cursor = await db.execute(f'UPDATE billing_ledger SET {",".join(field+"=?" for field in ledger.ENTRY_FIELDS)},distributor=?,distributor_invoice=?,billing_type=?,received_amount=?,received_on=?,cost_scope=?,updated_by=?,updated_at=CURRENT_TIMESTAMP,revision=revision+1 WHERE id=? AND owner_id=? AND revision=?', (*values(body, ledger.ENTRY_FIELDS), str(body.distributor).strip(), str(body.distributor_invoice).strip(), body.billing_type, money_text(body.received_amount), body.received_on or '', body.cost_scope or 'subscription', user['user_id'], entry_id, owner, body.revision))
     if cursor.rowcount != 1:
         raise HTTPException(409, 'Entry changed elsewhere. Reload before saving to avoid losing another edit.')
     await ledger.audit(db, owner, user['user_id'], 'entry', entry_id, 'update', before, body.model_dump(mode='json'))

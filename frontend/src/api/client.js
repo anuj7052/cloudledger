@@ -1021,6 +1021,7 @@ export const archiveBillingItem = (kind, id, restore = false) => api.post(`/bill
 export const billingItemHistory = (kind, id) => api.get(`/billing/ledger/${kind}/${encodeURIComponent(id)}/history`).then(r => r.data);
 export const uploadBillingDocument = async (id, form, provider) => api.post(`/billing/customers/${encodeURIComponent(id)}/documents`, form, { headers: provider === 'azure_blob' ? {} : await billingFileHeaders(), timeout: 180000 }).then(r => r.data);
 export const reviewBillingDocument = (id, body) => api.put(`/billing/documents/${encodeURIComponent(id)}/review`, body).then(r => r.data);
+export const deleteBillingDocument = id => api.delete(`/billing/documents/${encodeURIComponent(id)}`).then(r => r.data);
 export const excludeBillingDocument = id => api.post(`/billing/documents/${encodeURIComponent(id)}/exclude`).then(r => r.data);
 export const exportBillingWorkbook = id => api.get(`/billing/customers/${encodeURIComponent(id)}/export`, { responseType: 'blob' }).then(r => r.data);
 export const exportBillingCloud = async (id, provider) => api.post(`/billing/customers/${encodeURIComponent(id)}/export-cloud`, {}, { headers: provider === 'azure_blob' ? {} : await billingFileHeaders(), timeout: 120000 }).then(r => r.data);

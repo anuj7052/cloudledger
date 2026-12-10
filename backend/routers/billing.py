@@ -257,6 +257,27 @@ async def review_document(document_id: str, body: ReviewInput, user=Depends(requ
     return {"status": "confirmed"}
 
 
+@router.delete("/documents/{document_id}")
+async def delete_document(document_id: str, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    """Delete a wrongly uploaded bill and its stored file. A file kept from a mail
+    stays with that mail (only the bill record goes)."""
+    owner = user["account_id"]
+    row = await one(db, "SELECT * FROM billing_documents WHERE id=? AND owner_id=?", (document_id, owner))
+    if not row:
+        raise HTTPException(404, "Bill not found.")
+    if row["drive_id"] == "azure-blob" and row["item_id"] and row["uploaded_by"] != "mail-import":
+        try:
+            await blob.delete(owner, row["customer_id"], row["item_id"])
+        except HTTPException as exc:
+            if exc.status_code not in (404, 409):
+                raise
+    await db.execute("DELETE FROM billing_documents WHERE id=? AND owner_id=?", (document_id, owner))
+    await ledger.audit(db, owner, user["user_id"], "document", document_id, "delete",
+                       {k: row.get(k) for k in ("customer_id", "kind", "period", "filename", "invoice_number", "currency", "net_amount", "status")}, {})
+    await db.commit()
+    return {"deleted": True}
+
+
 @router.post("/documents/{document_id}/exclude")
 async def exclude_document(document_id: str, user=Depends(require_workspace_admin), db=Depends(get_db)):
     row = await one(db, "SELECT id,customer_id,filename,status FROM billing_documents WHERE id=? AND owner_id=?", (document_id, user["account_id"]))
