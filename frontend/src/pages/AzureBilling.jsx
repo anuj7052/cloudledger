@@ -101,7 +101,7 @@ function FileScanIcon() { return <Upload className="mb-4 text-blue-400" size={24
 
 function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
   const [params, setParams] = useSearchParams();
-  const view = ['monthly', 'services', 'bills', 'mail', 'crm', 'details'].includes(params.get('view')) ? params.get('view') : 'monthly';
+  const view = ['timeline', 'quotes', 'monthly', 'services', 'bills', 'mail', 'crm', 'details'].includes(params.get('view')) ? params.get('view') : params.get('review') === '1' || params.get('month') ? 'monthly' : 'timeline';
   const setView = next => setParams(previous => { const p = new URLSearchParams(previous); p.set('view', next); p.delete('review'); return p; });
   const [data, setData] = useState(null);
   const [revision, setRevision] = useState(0);
