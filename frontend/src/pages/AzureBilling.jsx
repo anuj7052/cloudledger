@@ -103,7 +103,7 @@ function FileScanIcon() { return <Upload className="mb-4 text-blue-400" size={24
 function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
   const [params, setParams] = useSearchParams();
   const view = ['timeline', 'quotes', 'monthly', 'services', 'bills', 'mail', 'crm', 'details'].includes(params.get('view')) ? params.get('view') : params.get('review') === '1' || params.get('month') ? 'monthly' : 'timeline';
-  const setView = next => setParams(previous => { const p = new URLSearchParams(previous); p.set('view', next); p.delete('review'); return p; });
+  const setView = next => setParams(previous => { const p = new URLSearchParams(previous); p.set('view', next); p.delete('review'); p.delete('mode'); p.delete('step'); return p; });
   const [data, setData] = useState(null);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState('');
@@ -135,10 +135,10 @@ function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
     {error && <BillingNotice error>{error}</BillingNotice>}{message && <BillingNotice>{message}</BillingNotice>}
     <ProfileTabs value={view} onChange={setView} items={[['timeline', 'Timeline', History], ['quotes', 'Quotations', FileSignature], ['services', 'Services & POs', Layers], ['monthly', 'Monthly billing', CalendarRange], ['bills', 'Bills & uploads', FileText, pending], ['mail', 'Mail', Mail], ['crm', 'CRM', Handshake], ['details', 'Customer details', Building2]]} />
     {view === 'mail' && <div className="space-y-4"><MailInbox customerId={customer.id} canEdit={canEdit} /><CustomerMail customerId={customer.id} canEdit={canEdit} /></div>}
-    {view === 'timeline' && <CustomerTimeline customer={customer} canEdit={canEdit} onOpenView={v => setView(v)} onOpenMonth={month => setParams(p => { const n = new URLSearchParams(p); n.set('view', 'monthly'); n.set('month', month); n.delete('review'); return n; })} />}
+    {view === 'timeline' && <CustomerTimeline key={`${params.get('mode') || ''}:${params.get('step') || ''}`} customer={customer} canEdit={canEdit} initialMode={params.get('mode') === 'trail' ? 'trail' : 'events'} focusStep={Number(params.get('step')) || 0} onOpenView={v => setView(v)} onOpenMonth={month => setParams(p => { const n = new URLSearchParams(p); n.set('view', 'monthly'); n.set('month', month); n.delete('review'); return n; })} />}
     {view === 'quotes' && <CustomerQuotes customer={customer} canEdit={canEdit} />}
     {view === 'crm' && <CustomerCrm customer={customer} canEdit={canEdit} onCustomerChanged={onCustomerChanged} />}
-    {view === 'monthly' && <BillingLedger customerId={customer.id} canEdit={canEdit} initialReview={params.get('review') === '1'} initialMonth={params.get('month') || ''} />}
+    {view === 'monthly' && <BillingLedger customerId={customer.id} canEdit={canEdit} initialReview={params.get('review') === '1'} initialMonth={params.get('month') || ''} onOpenTrail={n => setParams(p => { const x = new URLSearchParams(p); x.set('view', 'timeline'); x.set('mode', 'trail'); x.set('step', String(n)); x.delete('month'); x.delete('review'); return x; })} />}
     {view === 'services' && <BillingServices customerId={customer.id} customerName={customer.name} canEdit={canEdit} />}
     {view === 'details' && <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
       <section className={panel}>

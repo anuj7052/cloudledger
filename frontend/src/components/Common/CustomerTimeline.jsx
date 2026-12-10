@@ -5,6 +5,7 @@ import { errorMessage } from '../../utils/apiError';
 import ExtraChargeInvoice from './ExtraChargeInvoice';
 import { TicketDialog } from './CrmTickets';
 import FilePreviewDialog from './FilePreview';
+import ApprovalTrail from './ApprovalTrail';
 
 /*
  * Everything about one customer in date order: bills, payments, extra charges,
@@ -38,7 +39,8 @@ const GROUPS = { month: 'Month', year: 'Year', type: 'Type' };
 const groupKey = (by, e) => (by === 'type' ? (KIND[e.kind] || KIND.note)[0] : by === 'year' ? String(when(e.at).getFullYear()) : monthLabel(e.at));
 const chip = on => `inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition ${on ? 'border-[#ea580c] bg-[#fff7ed] text-[#c2410c]' : 'border-slate-700 text-slate-400 hover:border-slate-500'}`;
 
-export default function CustomerTimeline({ customer, canEdit, onOpenMonth, onOpenView }) {
+export default function CustomerTimeline({ customer, canEdit, onOpenMonth, onOpenView, initialMode = 'events', focusStep = 0 }) {
+  const [mode, setMode] = useState(initialMode);
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [chats, setChats] = useState(null);
@@ -103,22 +105,24 @@ export default function CustomerTimeline({ customer, canEdit, onOpenMonth, onOpe
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold text-slate-100">Timeline</h2>
+          <div className="flex items-center gap-3"><h2 className="text-base font-semibold text-slate-100">Timeline</h2>
+            <span className="inline-flex rounded-lg border border-slate-700 p-0.5 text-xs" role="tablist">{[['events', 'All events'], ['trail', 'Approval trail']].map(([k, label]) => <button key={k} type="button" role="tab" aria-selected={mode === k} onClick={() => setMode(k)} className={`rounded-md px-2.5 py-1 font-medium ${mode === k ? 'bg-[#ea580c] text-white' : 'text-slate-400 hover:text-slate-100'}`}>{label}</button>)}</span></div>
           <p className="text-xs text-slate-500">{all.length} events{lastContact ? ` · last contact ${dayLabel(lastContact.at)} (${KIND[lastContact.kind][0].toLowerCase()})` : ''}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        {mode === 'events' && <div className="flex flex-wrap items-center gap-2">
           <label className="relative"><Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Search timeline" aria-label="Search timeline" className="h-8 w-52 rounded-lg border border-slate-700 bg-slate-950 pl-8 pr-2 text-xs text-slate-200 outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]" /></label>
           {!chats && <button type="button" onClick={loadChats} disabled={chatBusy} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 text-xs font-medium text-slate-300 hover:border-[#ea580c] hover:text-[#c2410c] disabled:opacity-50">{chatBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MessageSquare className="h-3.5 w-3.5" />}Add Outlook conversations</button>}
           <button type="button" onClick={load} aria-label="Refresh" className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 text-slate-400 hover:text-slate-100"><RefreshCw className="h-3.5 w-3.5" /></button>
-        </div>
+        </div>}
       </div>
-      <div className="mt-3 flex flex-wrap items-center gap-1.5">
+      {mode === 'events' && <div className="mt-3 flex flex-wrap items-center gap-1.5">
         <span className="mr-1 inline-flex items-center gap-1 rounded-lg border border-slate-700 p-0.5 text-xs" role="group" aria-label="Group by"><span className="px-1.5 text-slate-500">Group by</span>{Object.entries(GROUPS).map(([k, label]) => <button key={k} type="button" aria-pressed={groupBy === k} onClick={() => setGroupBy(k)} className={`rounded-md px-2 py-1 font-medium ${groupBy === k ? 'bg-[#ea580c] text-white' : 'text-slate-400 hover:text-slate-100'}`}>{label}</button>)}</span>
         <button type="button" className={chip(!kinds.length)} onClick={() => setKinds([])}>All <span className="tabular-nums opacity-70">{all.length}</span></button>
         {Object.entries(KIND).filter(([k]) => counts[k]).map(([k, [label, Icon]]) => <button key={k} type="button" className={chip(kinds.includes(k))} onClick={() => toggle(k)}><Icon className="h-3 w-3" />{label} <span className="tabular-nums opacity-70">{counts[k]}</span></button>)}
-      </div>
+      </div>}
     </div>
 
+    {mode === 'trail' ? <ApprovalTrail customerId={customer.id} onOpenView={onOpenView} focus={focusStep} /> : <>
     <RequestNotes customerId={customer.id} canEdit={canEdit} onChanged={load} onOpenTicket={id => setTicket(id)} />
 
     {error && <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600">{error}</p>}
@@ -155,6 +159,7 @@ export default function CustomerTimeline({ customer, canEdit, onOpenMonth, onOpe
       </ol>
     </div>)}
 
+    </>}
     {invoice && <ExtraChargeInvoice chargeId={invoice} canEdit={canEdit} onClose={() => setInvoice('')} onChanged={load} />}
     {preview && <FilePreviewDialog name={preview.name} fileKey={`${preview.id}:${preview.file}`} subtitle={`${preview.title} · ${String(preview.status || '').replace(/_/g, ' ')}`} busy={mailBusy}
       load={inline => api.downloadMailItemFile(preview.id, preview.file, inline)} onClose={() => setPreview(null)}

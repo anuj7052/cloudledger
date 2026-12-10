@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, Archive, ChevronDown, FileSpreadsheet, Filter, History, Info, Layers, Loader2, Pencil, Plus, RotateCcw, Search, StickyNote, Trash2, X } from 'lucide-react';
-import { Bar, CartesianGrid, Cell, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Bar, CartesianGrid, Cell, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { trailColor, trailDay } from '../../utils/approvalTrail';
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
 import { billingMonth, billingMoney } from '../../utils/billingPresentation';
@@ -139,19 +140,22 @@ function sum(rows) {
   return t;
 }
 
-function ChartTip({ active, payload, label }) {
+function ChartTip({ active, payload, label, steps = [] }) {
   if (!active || !payload?.length) return null;
   const p = payload[0].payload;
+  const here = steps.filter(s => s.period === label);
   return (
     <div className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs shadow-lg">
       <p className="mb-1 font-semibold text-slate-100">{billingMonth(label)}</p>
       {[['Billed', p.billed, '#ea580c'], ['Net cost', p.cost, '#94a3b8'], ['Profit', p.profit, '#10b981'], ['Received', p.received, '#6366f1']].map(([k, v, c]) => <p key={k} className="flex items-center justify-between gap-4 tabular-nums text-slate-300"><span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full" style={{ background: c }} />{k}</span>{billingMoney(v, 'INR')}</p>)}
+      {here.length > 0 && <div className="mt-1.5 border-t border-slate-700 pt-1.5"><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Approvals this month</p>{here.map(s => <p key={s.n} className="flex items-center gap-1.5 text-slate-300"><span className="grid h-4 w-4 place-items-center rounded-full text-[9px] font-bold text-white" style={{ background: trailColor(s.n) }}>{s.n}</span>{s.title}{s.warn.length ? <span className="text-rose-400">⚠</span> : null}</p>)}</div>}
       <p className="mt-1 text-[10px] text-slate-500">Click to show only this month</p>
     </div>
   );
 }
 
-export default function BillingLedger({ customerId, canEdit, initialReview = false, initialMonth = '' }) {
+export default function BillingLedger({ customerId, canEdit, initialReview = false, initialMonth = '', onOpenTrail }) {
+  const [trail, setTrail] = useState([]);
   const [data, setData] = useState(null);
   const [revision, setRevision] = useState(0);
   const [editing, setEditing] = useState(null);
@@ -179,6 +183,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
     let live = true;
     api.listBillingExtraCharges(customerId).then(d => { if (live) setExtras(d.items || []); }).catch(() => {});
     api.listBillingCreditNotes(customerId).then(d => { if (live) setCredits(d.items || []); }).catch(() => {});
+    api.getApprovalTrail(customerId).then(d => { if (live) setTrail(d.steps || []); }).catch(() => {});
     api.getBillingLedger(customerId).then(result => { if (live) setData(result); }).catch(err => { if (live) setError(errorMessage(err)); });
     return () => { live = false; };
   }, [customerId, revision]);
@@ -208,6 +213,17 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
   const shown = scoped.filter(r => type === 'all' || r.kind === type);
   const totals = sum(shown);
   const byMonth = [...new Set(base.map(r => r.period))].sort().map(period => ({ period, ...sum(base.filter(r => r.period === period && (type === 'all' || r.kind === type))) })).map(m => ({ ...m, cost: m.cost - m.credit }));
+  // Chart: every month from the first bill or approval to the last, so a go-ahead
+  // before the first bill still shows where it happened.
+  const steps = trail.filter(st => inRange(st.period));
+  const chartMonths = (() => {
+    const known = [...new Set([...byMonth.map(m => m.period), ...steps.map(st => st.period)])].sort();
+    if (!known.length) return [];
+    const out = [];
+    for (let [y, m] = known[0].split('-').map(Number); `${y}-${String(m).padStart(2, '0')}` <= known[known.length - 1]; m === 12 ? (y += 1, m = 1) : (m += 1)) out.push(`${y}-${String(m).padStart(2, '0')}`);
+    return out;
+  })();
+  const chartData = chartMonths.map(period => byMonth.find(m => m.period === period) || { period, billed: 0, cost: 0, profit: 0, received: 0, credit: 0 });
   const groups = [...new Set(shown.map(r => r.period))].sort().reverse().map(period => ({ period, rows: shown.filter(r => r.period === period), t: sum(shown.filter(r => r.period === period)) }));
   const billsBySubMonth = shown.reduce((m, r) => (r.kind === 'entry' ? { ...m, [`${r.period}:${r.sub}`]: (m[`${r.period}:${r.sub}`] || 0) + 1 } : m), {});
   const reviewCount = all.filter(r => r.kind === 'entry' && r.review && !r.archived).length;
@@ -269,22 +285,40 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
       </div>
 
       {/* Trend chart: click a month to filter to it */}
-      {byMonth.length > 1 && <div className={`${card} px-4 pb-2 pt-3`}>
+      {chartData.length > 1 && <div className={`${card} px-4 pb-2 pt-3`}>
         <div className="mb-1 flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-semibold text-slate-100">Monthly trend</h3><div className="flex flex-wrap gap-3 text-[11px] text-slate-400">{[['Billed', '#ea580c'], ['Net cost', '#94a3b8'], ['Profit', '#10b981'], ['Received', '#6366f1']].map(([k, c]) => <span key={k} className="flex items-center gap-1"><span className="h-2 w-2 rounded-full" style={{ background: c }} />{k}</span>)}</div></div>
         <div className="h-48">
           <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={byMonth} margin={{ top: 4, right: 4, bottom: 0, left: 0 }} onClick={s => { const p = s?.activeLabel ?? byMonth[Number(s?.activeTooltipIndex ?? s?.activeIndex)]?.period; if (p) pickMonth(p); }}>
+            <ComposedChart data={chartData} margin={{ top: steps.length ? 22 : 4, right: 4, bottom: 0, left: 0 }} onClick={s => { const p = s?.activeLabel ?? chartData[Number(s?.activeTooltipIndex ?? s?.activeIndex)]?.period; if (p) pickMonth(p); }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
               <XAxis dataKey="period" tickFormatter={billingMonth} tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} minTickGap={8} />
               <YAxis tickFormatter={v => short(v)} tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} width={52} />
-              <Tooltip content={<ChartTip />} cursor={{ fill: 'rgba(234,88,12,0.06)' }} />
-              <Bar dataKey="billed" fill="#ea580c" radius={[3, 3, 0, 0]} maxBarSize={22} className="cursor-pointer">{byMonth.map(m => <Cell key={m.period} fillOpacity={!month || m.period === month ? 1 : 0.3} />)}</Bar>
-              <Bar dataKey="cost" fill="#94a3b8" radius={[3, 3, 0, 0]} maxBarSize={22} className="cursor-pointer">{byMonth.map(m => <Cell key={m.period} fillOpacity={!month || m.period === month ? 1 : 0.3} />)}</Bar>
+              <Tooltip content={<ChartTip steps={steps} />} cursor={{ fill: 'rgba(234,88,12,0.06)' }} />
+              {steps.map(st => {
+                const same = steps.filter(o => o.period === st.period);
+                const slot = same.indexOf(st);
+                return <ReferenceLine key={`${st.kind}-${st.n}`} x={st.period} stroke={trailColor(st.n)} strokeDasharray="4 3" strokeWidth={1.5} ifOverflow="extendDomain"
+                  label={({ viewBox }) => <g transform={`translate(${viewBox.x + (slot - (same.length - 1) / 2) * 18},${viewBox.y - 11})`} style={{ cursor: onOpenTrail ? 'pointer' : 'default' }} onClick={e => { e.stopPropagation(); onOpenTrail?.(st.n); }}>
+                    <title>{`${st.n}. ${st.title} — ${st.approval}`}</title>
+                    <circle r={9} fill={trailColor(st.n)} /><text textAnchor="middle" dy={4} fontSize={10} fontWeight={700} fill="#fff">{st.n}</text>
+                  </g>} />;
+              })}
+              <Bar dataKey="billed" fill="#ea580c" radius={[3, 3, 0, 0]} maxBarSize={22} className="cursor-pointer">{chartData.map(m => <Cell key={m.period} fillOpacity={!month || m.period === month ? 1 : 0.3} />)}</Bar>
+              <Bar dataKey="cost" fill="#94a3b8" radius={[3, 3, 0, 0]} maxBarSize={22} className="cursor-pointer">{chartData.map(m => <Cell key={m.period} fillOpacity={!month || m.period === month ? 1 : 0.3} />)}</Bar>
               <Line type="monotone" dataKey="profit" stroke="#10b981" strokeWidth={2} dot={{ r: 2 }} />
               <Line type="monotone" dataKey="received" stroke="#6366f1" strokeWidth={1.5} strokeDasharray="4 3" dot={false} />
             </ComposedChart>
           </ResponsiveContainer>
         </div>
+        {steps.length > 0 && <div className="mt-2 border-t border-slate-800 pt-2">
+          <p className="mb-1 text-[11px] text-slate-500">Approval trail — dashed lines mark the go-ahead month{onOpenTrail ? '. Click one to see the quote, approval and documents.' : '.'}</p>
+          <ul className="flex flex-wrap gap-x-4 gap-y-1">{steps.map(st => <li key={`${st.kind}-${st.n}`}>
+            <button type="button" disabled={!onOpenTrail} onClick={() => onOpenTrail?.(st.n)} title={`${st.approval} · ${st.deployed}`} className="flex items-center gap-1.5 text-xs text-slate-300 enabled:hover:text-[#c2410c]">
+              <span className="grid h-4 w-4 place-items-center rounded-full text-[9px] font-bold text-white" style={{ background: trailColor(st.n) }}>{st.n}</span>
+              <span className="tabular-nums text-slate-500">{trailDay(st.date)}</span>{st.title}{st.warn.length > 0 && <AlertTriangle className="h-3 w-3 text-rose-500" aria-label={st.warn.join('; ')} />}
+            </button>
+          </li>)}</ul>
+        </div>}
       </div>}
 
       {/* Records */}

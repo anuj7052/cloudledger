@@ -929,6 +929,7 @@ export const listActionNotes = customer => api.get(`/billing/customers/${encodeU
 export const addActionNote = (customer, text) => api.post(`/billing/customers/${encodeURIComponent(customer)}/action-notes`, { text }).then(r => r.data);
 export const setActionNoteStatus = (id, status) => api.put(`/billing/action-notes/${encodeURIComponent(id)}`, { status }).then(r => r.data);
 export const deleteActionNote = id => api.delete(`/billing/action-notes/${encodeURIComponent(id)}`).then(r => r.data);
+export const getApprovalTrail = customer => api.get(`/billing/customers/${encodeURIComponent(customer)}/approval-trail`).then(r => r.data);
 export const getCustomerTimeline = customer => api.get(`/billing/customers/${encodeURIComponent(customer)}/timeline`).then(r => r.data);
 export const getMailInsights = async (customer, months = 18) => api.get(`/billing/customers/${encodeURIComponent(customer)}/mail-insights`, { params: { months }, headers: await mailHeaders(), timeout: 90000 }).then(r => r.data);
 export const attachMailToService = async (serviceId, messageId, kind = 'approval') => api.post(`/billing/services/${encodeURIComponent(serviceId)}/mail-attach`, { message_id: messageId, kind }, { headers: await mailHeaders(), timeout: 90000 }).then(r => r.data);

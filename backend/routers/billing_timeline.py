@@ -100,3 +100,10 @@ async def customer_timeline(customer_id: str, user=Depends(get_current_user), db
     items = await timeline(db, owner, customer_id)
     counts = {k: sum(e['kind'] == k for e in items) for k in KINDS}
     return {'items': items, 'counts': counts}
+
+
+@router.get('/customers/{customer_id}/approval-trail')
+async def approval_trail(customer_id: str, user=Depends(get_current_user), db=Depends(get_db)):
+    """Quote → go-ahead (PO / approval mail) → deployed, per service, with documents and gaps."""
+    from services.billing_trail import customer_trail
+    return await customer_trail(db, user['account_id'], customer_id)
