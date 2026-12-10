@@ -44,7 +44,7 @@ from routers import (
     admin, tenants, subscriptions, costs, services, upload, bandwidth, boq,
     guide, integrations, orphaned, scans, changes, activity, prices, security,
     compute, anomalies, team, provision, actions, network,
-    timeline, billing, billing_ledger, billing_services, billing_links, billing_combined, billing_reminders, billing_credits, cost_notes, billing_mail_import, billing_crm, billing_workspace, billing_timeline,
+    timeline, billing, billing_ledger, billing_services, billing_links, billing_combined, billing_reminders, billing_credits, cost_notes, billing_mail_import, billing_crm, billing_workspace, billing_timeline, billing_quotes, estate,
 )
 
 log = logging.getLogger("app")
@@ -61,6 +61,8 @@ API_ROUTERS = [
     billing_crm.router,
     billing_workspace.router,
     billing_timeline.router,
+    billing_quotes.router,
+    estate.router,
     cost_notes.router,
     tenants.router,
     subscriptions.router,

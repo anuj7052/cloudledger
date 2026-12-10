@@ -259,6 +259,16 @@ FD_DENIED = ('Freshdesk refused the API key: the key is valid but its Freshdesk 
              'or not a full agent). Save the API key of an active agent in the freshdesk-api-key secret in Key Vault.')
 
 
+def files_of(item):
+    return [{'name': (a.get('name') or 'file')[:200], 'size': a.get('size') or 0, 'type': a.get('content_type') or '', 'url': a.get('attachment_url') or ''}
+            for a in (item.get('attachments') or [])[:20] if (a.get('attachment_url') or '').startswith('https://')]
+
+
+def shape_conversation(c):
+    return {'id': c['id'], 'body': (c.get('body_text') or '')[:20000], 'from': c.get('from_email') or '', 'to': c.get('to_emails') or [], 'cc': c.get('cc_emails') or [],
+            'private': bool(c.get('private')), 'incoming': bool(c.get('incoming')), 'created_at': c.get('created_at') or '', 'source': c.get('source'), 'attachments': files_of(c)}
+
+
 def shape_ticket(t, host=''):
     requester = t.get('requester') or {}
     stats = t.get('stats') or {}
@@ -336,10 +346,18 @@ class Freshdesk:
         return list(out.values())
 
     async def ticket(self, ticket_id):
-        t = await self.call('GET', f'/tickets/{int(ticket_id)}', params={'include': 'conversations,requester,stats'})
-        convs = [{'id': c['id'], 'body': (c.get('body_text') or '')[:20000], 'from': c.get('from_email') or '', 'private': bool(c.get('private')),
-                  'incoming': bool(c.get('incoming')), 'created_at': c.get('created_at') or '', 'source': c.get('source')} for c in t.get('conversations') or []]
-        return {**shape_ticket(t, self.host), 'description': (t.get('description_text') or '')[:20000], 'conversations': convs, 'tags': t.get('tags') or [], 'cc_emails': t.get('cc_emails') or []}
+        t = await self.call('GET', f'/tickets/{int(ticket_id)}', params={'include': 'requester,stats'})
+        # include=conversations stops at 10; the conversations list has the whole thread.
+        raw = []
+        for page in range(1, 11):
+            rows = await self.call('GET', f'/tickets/{int(ticket_id)}/conversations', params={'per_page': 100, 'page': page})
+            raw += rows or []
+            if len(rows or []) < 100:
+                break
+        convs = [shape_conversation(c) for c in raw]
+        requester = t.get('requester') or {}
+        return {**shape_ticket(t, self.host), 'description': (t.get('description_text') or '')[:20000], 'conversations': convs, 'tags': t.get('tags') or [],
+                'cc_emails': t.get('cc_emails') or [], 'to_emails': t.get('to_emails') or [], 'attachments': files_of(t), 'requester_email': requester.get('email') or t.get('requester_email', '')}
 
     async def reply(self, ticket_id, body):
         return await self.call('POST', f'/tickets/{int(ticket_id)}/reply', json={'body': as_html(body)})

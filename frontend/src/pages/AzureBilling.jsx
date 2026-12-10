@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowUpRight, Building2, CalendarRange, FileText, Link2, CheckCircle2, Download, Eye, Layers, Mail, Upload, Settings, Handshake, History } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Building2, CalendarRange, FileText, Link2, CheckCircle2, Download, Eye, Layers, Mail, Upload, Settings, Handshake, History, FileSignature } from 'lucide-react';
 import Modal from '../components/Common/Modal';
 import * as api from '../api/client';
 import { errorMessage } from '../utils/apiError';
@@ -11,6 +11,7 @@ import CustomerMail from '../components/Common/CustomerMail';
 import MailInbox from '../components/Common/MailInbox';
 import CustomerCrm from '../components/Common/CustomerCrm';
 import CustomerTimeline from '../components/Common/CustomerTimeline';
+import CustomerQuotes from '../components/Common/CustomerQuotes';
 import toast from 'react-hot-toast';
 import AzureLinks, { CustomerAzureChip } from '../components/Common/AzureLinks';
 import { CustomerDirectory, CustomerHeader, ProfileTabs } from '../components/billing-ui/crm';
@@ -131,9 +132,10 @@ function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
     ]} />
     {!!customer.archived && <BillingNotice>This customer is archived. Restore it in Customer details to make changes.</BillingNotice>}
     {error && <BillingNotice error>{error}</BillingNotice>}{message && <BillingNotice>{message}</BillingNotice>}
-    <ProfileTabs value={view} onChange={setView} items={[['timeline', 'Timeline', History], ['monthly', 'Monthly billing', CalendarRange], ['services', 'Services & POs', Layers], ['bills', 'Bills & uploads', FileText, pending], ['mail', 'Mail', Mail], ['crm', 'CRM', Handshake], ['details', 'Customer details', Building2]]} />
+    <ProfileTabs value={view} onChange={setView} items={[['timeline', 'Timeline', History], ['quotes', 'Quotations', FileSignature], ['services', 'Services & POs', Layers], ['monthly', 'Monthly billing', CalendarRange], ['bills', 'Bills & uploads', FileText, pending], ['mail', 'Mail', Mail], ['crm', 'CRM', Handshake], ['details', 'Customer details', Building2]]} />
     {view === 'mail' && <div className="space-y-4"><MailInbox customerId={customer.id} canEdit={canEdit} /><CustomerMail customerId={customer.id} canEdit={canEdit} /></div>}
-    {view === 'timeline' && <CustomerTimeline customer={customer} canEdit={canEdit} onOpenMonth={month => setParams(p => { const n = new URLSearchParams(p); n.set('view', 'monthly'); n.set('month', month); n.delete('review'); return n; })} />}
+    {view === 'timeline' && <CustomerTimeline customer={customer} canEdit={canEdit} onOpenView={v => setView(v)} onOpenMonth={month => setParams(p => { const n = new URLSearchParams(p); n.set('view', 'monthly'); n.set('month', month); n.delete('review'); return n; })} />}
+    {view === 'quotes' && <CustomerQuotes customer={customer} canEdit={canEdit} />}
     {view === 'crm' && <CustomerCrm customer={customer} canEdit={canEdit} onCustomerChanged={onCustomerChanged} />}
     {view === 'monthly' && <BillingLedger customerId={customer.id} canEdit={canEdit} initialReview={params.get('review') === '1'} initialMonth={params.get('month') || ''} />}
     {view === 'services' && <BillingServices customerId={customer.id} customerName={customer.name} canEdit={canEdit} />}

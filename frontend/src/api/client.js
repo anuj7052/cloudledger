@@ -933,6 +933,7 @@ export const getMailImport = (params = {}) => api.get('/billing/mail-import', { 
 export const runMailImport = async (days = 60) => api.post('/billing/mail-import/run', { days }, { headers: await mailHeaders(), timeout: 240000 }).then(r => r.data);
 export const rereadMailItem = id => api.post(`/billing/mail-import/${encodeURIComponent(id)}/reread`, null, { timeout: 120000 }).then(r => r.data);
 export const rereadAllMailItems = (after = '', customerId = '') => api.post('/billing/mail-import/reread-all', null, { params: { after, customer_id: customerId }, timeout: 600000 }).then(r => r.data);
+export const setMailAutoApprove = autoApprove => api.put('/billing/mail-import/settings', { auto_approve: autoApprove }).then(r => r.data);
 export const approveMailItem = id => api.post(`/billing/mail-import/${encodeURIComponent(id)}/approve`).then(r => r.data);
 export const approveAllMailItems = () => api.post('/billing/mail-import/approve-all').then(r => r.data);
 export const undoMailItem = id => api.post(`/billing/mail-import/${encodeURIComponent(id)}/undo`).then(r => r.data);
@@ -1348,6 +1349,15 @@ export const fetchResizeOptions = (body) =>
   api.post('/compute/resize/options', body).then(r => r.data);
 
 // Services activated inside a billing subscription, with PO/BOQ, proof files and notes.
+export const getEstateCosts = () => api.get('/estate/costs').then(r => r.data);
+export const refreshEstateCosts = () => api.post('/estate/refresh', null, { timeout: 900000 }).then(r => r.data);
+export const listQuotes = customer => api.get(`/billing/customers/${encodeURIComponent(customer)}/quotes`).then(r => r.data);
+export const createQuote = (customer, body) => api.post(`/billing/customers/${encodeURIComponent(customer)}/quotes`, body).then(r => r.data);
+export const updateQuote = (id, body) => api.put(`/billing/quotes/${encodeURIComponent(id)}`, body).then(r => r.data);
+export const deleteQuote = id => api.delete(`/billing/quotes/${encodeURIComponent(id)}`).then(r => r.data);
+export const uploadQuoteFile = (id, file) => { const form = new FormData(); form.append('file', file); return api.post(`/billing/quotes/${encodeURIComponent(id)}/file`, form, { timeout: 120000 }).then(r => r.data); };
+export const downloadQuoteFile = id => api.get(`/billing/quotes/${encodeURIComponent(id)}/file`, { responseType: 'blob' }).then(r => r.data);
+export const convertQuote = (id, body) => api.post(`/billing/quotes/${encodeURIComponent(id)}/convert`, body).then(r => r.data);
 export const listBillingServices = customer => api.get(`/billing/customers/${encodeURIComponent(customer)}/services`).then(r => r.data);
 export const createBillingService = (customer, body) => api.post(`/billing/customers/${encodeURIComponent(customer)}/services`, body).then(r => r.data);
 export const updateBillingService = (id, body) => api.put(`/billing/services/${encodeURIComponent(id)}`, body).then(r => r.data);

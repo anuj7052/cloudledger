@@ -95,6 +95,7 @@ async def test_run_creates_customer_po_boq_bill_and_approval_then_undo(db, store
         plain=[msg('m6', 'Approved - go ahead with 4500012345', 'ravi@acmeretail.in')],
         files={('m1', 'a1'): ('PO_4500012345.pdf', b'%PDF-po'), ('m2', 'a2'): ('BOQ v3.xlsx', b'boq'), ('m3', 'a3'): ('Tax Invoice INV-106.pdf', b'%PDF-inv'),
                ('m4', 'a4'): ('Purchase Order 88.pdf', b'%PDF-zl'), ('m5', 'a5'): ('po.pdf', b'%PDF-x')})
+    await db.execute("INSERT INTO billing_mail_sync(owner_id,mailbox,auto_approve) VALUES(1,'anuj@foetron.com',0)")
     result = await importer.run(db, 1, graph)
     assert (result['review'], result['unmatched']) == (5, 1) and result['mailbox'] == 'anuj@foetron.com'
 
@@ -236,3 +237,32 @@ async def test_read_amounts_again_updates_only_bills_still_to_check(db, store, m
 def test_eml_text_reads_body():
     raw = b'Subject: Invoice for Nov\r\nContent-Type: text/plain\r\n\r\nInvoice amount INR 1,18,000 due by 30 Nov.'
     assert importer.invoices.amounts(importer.eml_text(raw))['total_amount'] == '118000.00'
+
+
+@pytest.mark.asyncio
+async def test_sure_matches_file_automatically_quotes_and_other_documents_saved(db, store, monkeypatch):  # noqa: F811
+    from routers import billing_mail_import as mail_routes
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme Retail Pvt Ltd', contact_email='ravi@acmeretail.in'), USER, db)
+    await ledger_routes.create_workload(c['id'], ledger_routes.WorkloadInput(name='Prod'), USER, db)
+    monkeypatch.setattr(importer, 'read_document', reader({
+        'Invoice A-1.pdf': ('', {'invoice_number': 'A-1', 'net_amount': '1000.00'}),
+        'Invoice B-2.pdf': ('', {'invoice_number': 'B-2'}),
+        'Quotation Q-77.pdf': ('', {'quote_number': 'Q-77', 'net_amount': '50000.00', 'valid_until': '2026-12-31'}),
+    }))
+    graph = FakeGraph([msg('m1', 'Invoice', 'anuj@foetron.com', to='ravi@acmeretail.in'), msg('m2', 'Invoice', 'anuj@foetron.com', to='ravi@acmeretail.in'),
+                       msg('m3', 'Our proposal', 'anuj@foetron.com', to='ravi@acmeretail.in'), msg('m4', 'Network diagram', 'ravi@acmeretail.in'),
+                       msg('m5', 'Hello', 'stranger@unknown.io')],
+                      files={('m1', 'a1'): ('Invoice A-1.pdf', b'%PDF-a'), ('m2', 'a2'): ('Invoice B-2.pdf', b'%PDF-b'), ('m3', 'a3'): ('Quotation Q-77.pdf', b'%PDF-q'),
+                             ('m4', 'a4'): ('Network diagram.docx', b'docx' * 100), ('m5', 'a5'): ('notes.docx', b'x' * 100)})
+    result = await importer.run(db, 1, graph)
+    assert (result['approved'], result['review'], result['saved']) == (2, 1, 1)
+    items = {i['filename']: i for i in (await mail_routes.list_items('', '', USER, db))['items']}
+    assert items['Invoice A-1.pdf']['status'] == 'approved' and items['Invoice B-2.pdf']['status'] == 'review'  # no amount read: still checked by a person
+    assert items['Network diagram.docx']['status'] == 'saved' and items['Network diagram.docx']['kind'] == 'document' and 'notes.docx' not in items
+    entry = await ledger_routes.ledger.one(db, 'SELECT status FROM billing_ledger WHERE id=?', (items['Invoice A-1.pdf']['fields']['entry_id'],))
+    assert entry['status'] == 'recorded'
+    quote = await ledger_routes.ledger.one(db, 'SELECT * FROM billing_quotes WHERE owner_id=1', ())
+    assert (quote['number'], quote['amount'], quote['status'], quote['valid_until'], quote['source']) == ('Q-77', '50000.00', 'sent', '2026-12-31', 'mail')
+    assert any(p.endswith('Network-diagram.docx') or 'Network' in p for p in store)
+    await mail_routes.undo(items['Quotation Q-77.pdf']['id'], USER, db)
+    assert await ledger_routes.ledger.one(db, 'SELECT id FROM billing_quotes WHERE owner_id=1', ()) is None

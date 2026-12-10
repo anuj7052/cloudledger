@@ -75,6 +75,26 @@ SCHEMAS = {
         mode TEXT NOT NULL DEFAULT '', reference TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
         created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP)
     )""",
+    # Quotations / proposals to (or from) a customer, entered by hand or read from mail.
+    "billing_quotes": """CREATE TABLE IF NOT EXISTS billing_quotes (
+        id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id), customer_id TEXT NOT NULL,
+        number TEXT NOT NULL DEFAULT '', quote_date TEXT NOT NULL DEFAULT '', valid_until TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '', amount TEXT, currency TEXT NOT NULL DEFAULT 'INR', amount_basis TEXT NOT NULL DEFAULT 'net',
+        status TEXT NOT NULL DEFAULT 'sent', notes TEXT NOT NULL DEFAULT '', service_id TEXT NOT NULL DEFAULT '',
+        file_name TEXT NOT NULL DEFAULT '', file_path TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'manual',
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP), updated_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP)
+    )""",
+    # Monthly Azure cost per tenant / subscription / service, kept so the all-tenants
+    # view loads from the database; refreshed from Cost Management in the background.
+    "billing_estate_costs": """CREATE TABLE IF NOT EXISTS billing_estate_costs (
+        owner_id INTEGER NOT NULL, tenant_id TEXT NOT NULL, subscription_id TEXT NOT NULL, period TEXT NOT NULL, service TEXT NOT NULL,
+        tenant_name TEXT NOT NULL DEFAULT '', subscription_name TEXT NOT NULL DEFAULT '', amount REAL NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT '',
+        synced_at TEXT NOT NULL DEFAULT '', PRIMARY KEY(owner_id, tenant_id, subscription_id, period, service)
+    )""",
+    "billing_estate_sync": """CREATE TABLE IF NOT EXISTS billing_estate_sync (
+        owner_id INTEGER NOT NULL, tenant_id TEXT NOT NULL, tenant_name TEXT NOT NULL DEFAULT '', subscriptions INTEGER NOT NULL DEFAULT 0,
+        synced_at TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', PRIMARY KEY(owner_id, tenant_id)
+    )""",
     "billing_services": """CREATE TABLE IF NOT EXISTS billing_services (
         id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id),
         customer_id TEXT NOT NULL REFERENCES billing_customers(id),
@@ -186,6 +206,7 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_billing_credit_owner ON billing_credit_notes(owner_id,customer_id,period)",
     "CREATE INDEX IF NOT EXISTS idx_billing_extra_owner ON billing_extra_charges(owner_id,customer_id,period)",
     "CREATE INDEX IF NOT EXISTS idx_billing_extra_payments ON billing_extra_payments(owner_id,charge_id)",
+    "CREATE INDEX IF NOT EXISTS idx_billing_quotes ON billing_quotes(owner_id,customer_id)",
     "CREATE INDEX IF NOT EXISTS idx_billing_workloads_owner ON billing_workloads(owner_id,customer_id)",
     "CREATE INDEX IF NOT EXISTS idx_billing_ledger_owner ON billing_ledger(owner_id,customer_id,period)",
     "CREATE INDEX IF NOT EXISTS idx_billing_ledger_workload_period ON billing_ledger(owner_id,workload_id,period)",
@@ -207,7 +228,7 @@ MIGRATIONS = {
                           "crm_account_id": "TEXT NOT NULL DEFAULT ''", "crm_name": "TEXT NOT NULL DEFAULT ''", "crm_domains": "TEXT NOT NULL DEFAULT ''"},
     # Mail import on/off. Rows that already exist (mail imported before this) stay connected;
     # new workspaces get a row only when someone clicks Connect.
-    "billing_mail_sync": {"connected": "INTEGER NOT NULL DEFAULT 1", "connected_by": "TEXT NOT NULL DEFAULT ''", "connected_at": "TEXT NOT NULL DEFAULT ''"},
+    "billing_mail_sync": {"connected": "INTEGER NOT NULL DEFAULT 1", "connected_by": "TEXT NOT NULL DEFAULT ''", "connected_at": "TEXT NOT NULL DEFAULT ''", "auto_approve": "INTEGER NOT NULL DEFAULT 1"},
 }
 
 # Distributors offered by default; any other name typed in is remembered.

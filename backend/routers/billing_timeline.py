@@ -13,7 +13,7 @@ from core.db import get_db
 from services import billing_ledger as ledger
 
 router = APIRouter(prefix='/api/billing', tags=['Azure Billing timeline'])
-KINDS = ('bill', 'payment', 'extra', 'credit', 'document', 'service', 'note', 'reminder', 'mail', 'ticket')
+KINDS = ('quote', 'bill', 'payment', 'extra', 'credit', 'document', 'service', 'note', 'reminder', 'mail', 'ticket')
 
 
 async def rows(db, sql, args):
@@ -68,6 +68,9 @@ async def timeline(db, owner, customer_id):
         marks = ','.join('?' * len(names))
         for n in await rows(db, f'SELECT * FROM billing_service_notes WHERE owner_id=? AND service_id IN ({marks})', (owner, *names)):
             out.append(event('note', n['created_at'], f"Note · {names[n['service_id']]}", n['body'], ref={'type': 'service', 'id': n['service_id']}, by=n['author']))
+    for r in await rows(db, 'SELECT * FROM billing_quotes WHERE owner_id=? AND customer_id=?', a):
+        out.append(event('quote', r['quote_date'] or r['created_at'], f"Quotation {r['number'] or ''} · {r['title']}".replace('  ', ' '), f"Status {r['status']}" + (f" · valid until {r['valid_until']}" if r['valid_until'] else ''),
+                         r['amount'], r['currency'], {'type': 'quote', 'id': r['id']}, r['status']))
     for r in await rows(db, 'SELECT id,sent_to,subject,total_due,status,error,created_at FROM billing_reminders WHERE owner_id=? AND customer_id=?', a):
         out.append(event('reminder', r['created_at'], f"Payment reminder {'sent' if r['status'] == 'sent' else r['status']}", f"To {r['sent_to']} · {r['subject']}", r['total_due'], 'INR', {'type': 'reminder', 'id': r['id']}, r['status']))
     for r in await rows(db, 'SELECT id,kind,status,title,detail,filename,mail_subject,mail_from,mail_date,web_link FROM billing_mail_items WHERE owner_id=? AND customer_id=?', a):

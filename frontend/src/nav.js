@@ -36,6 +36,10 @@ export const SECTIONS = [
         blurb: 'Spend over time with a forecast, a daily timeline, month-on-month variance and data transfer — split by service, region, resource group or meter, down to the resource.',
       },
       {
+        to: '/all-tenants', label: 'All tenants', icon: Boxes,
+        blurb: 'Every connected tenant and subscription together, month by month, from stored data so it opens instantly.',
+      },
+      {
         to: '/boq', label: 'BOQ vs Actual', icon: ClipboardList,
         blurb: 'Your Pricing Calculator estimate against the real bill, line by line.',
       },

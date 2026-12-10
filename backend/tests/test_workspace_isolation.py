@@ -126,3 +126,12 @@ def test_only_azure_and_freshworks_hosts_are_accepted():
     with pytest.raises(wc.HTTPException):
         wc.parse_site('https://evil.com/sites/x')
     assert crm.fs_api('acme.myfreshworks.com') == 'https://acme.myfreshworks.com/crm/sales/api'
+
+
+def test_every_billing_table_belongs_to_a_workspace():
+    """A billing table without owner_id would be shared by every workspace."""
+    import re as _re
+    from services.billing_schema import SCHEMAS
+    shared = {'billing_distributors_default'}
+    missing = [name for name, sql in SCHEMAS.items() if name not in shared and not _re.search(r'\bowner_id\b', sql)]
+    assert missing == [], f'Tables without owner_id: {missing}'

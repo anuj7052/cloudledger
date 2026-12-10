@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, Bell, FileText, Handshake, Layers, Loader2, Mail, MessageSquare, ReceiptText, RefreshCw, Search, StickyNote, Undo2, Wallet } from 'lucide-react';
+import { ArrowUpRight, Bell, FileSignature, FileText, Handshake, Layers, Loader2, Mail, MessageSquare, ReceiptText, RefreshCw, Search, StickyNote, Undo2, Wallet } from 'lucide-react';
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
 import ExtraChargeInvoice from './ExtraChargeInvoice';
@@ -14,6 +14,7 @@ import { TicketDialog } from './CrmTickets';
  */
 
 const KIND = {
+  quote: ['Quotations', FileSignature, 'bg-indigo-500/10 text-indigo-500'],
   bill: ['Bills', FileText, 'bg-slate-800 text-slate-300'],
   payment: ['Payments', Wallet, 'bg-emerald-500/10 text-emerald-600'],
   extra: ['Extra charges', ReceiptText, 'bg-[#ffedd5] text-[#9a3412]'],
@@ -33,7 +34,7 @@ const timeLabel = at => (at.slice(11, 19) && at.slice(11, 19) !== '00:00:00' ? w
 const monthLabel = at => when(at).toLocaleString('en', { month: 'long', year: 'numeric' });
 const chip = on => `inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition ${on ? 'border-[#ea580c] bg-[#fff7ed] text-[#c2410c]' : 'border-slate-700 text-slate-400 hover:border-slate-500'}`;
 
-export default function CustomerTimeline({ customer, canEdit, onOpenMonth }) {
+export default function CustomerTimeline({ customer, canEdit, onOpenMonth, onOpenView }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [chats, setChats] = useState(null);
@@ -80,6 +81,8 @@ export default function CustomerTimeline({ customer, canEdit, onOpenMonth }) {
     const r = e.ref || {};
     if (r.type === 'extra') setInvoice(r.id);
     else if (r.type === 'ticket') setTicket(r.id);
+    else if (r.type === 'quote' && onOpenView) onOpenView('quotes');
+    else if (r.type === 'service' && onOpenView) onOpenView('services');
     else if (r.url) window.open(r.url, '_blank', 'noopener,noreferrer');
     else if (r.period && onOpenMonth) onOpenMonth(r.period);
   };
@@ -114,7 +117,7 @@ export default function CustomerTimeline({ customer, canEdit, onOpenMonth }) {
         <span aria-hidden="true" className="absolute bottom-3 left-[2.05rem] top-3 w-px bg-slate-800" />
         {g.items.map((e, i) => {
           const [, Icon, tone] = KIND[e.kind] || KIND.note;
-          const clickable = e.ref?.type === 'extra' || e.ref?.type === 'ticket' || e.ref?.url || (e.ref?.period && onOpenMonth);
+          const clickable = e.ref?.type === 'extra' || e.ref?.type === 'ticket' || (['quote', 'service'].includes(e.ref?.type) && onOpenView) || e.ref?.url || (e.ref?.period && onOpenMonth);
           return <li key={`${e.kind}-${e.ref?.id || ''}-${e.at}-${i}`} className="relative">
             <button type="button" disabled={!clickable} onClick={() => open(e)} className={`flex w-full items-start gap-3 rounded-lg px-1 py-2.5 text-left ${clickable ? 'hover:bg-slate-800/40' : 'cursor-default'}`}>
               <span className={`relative z-10 grid h-8 w-8 shrink-0 place-items-center rounded-full ring-4 ring-slate-900 ${tone}`}><Icon className="h-4 w-4" /></span>

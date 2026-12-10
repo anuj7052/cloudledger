@@ -49,10 +49,17 @@ def buyer_gstin(text):
     return found[0] if len(found) == 1 else ''
 KIND_WORDS = (  # letters-only edges, so PO_123.pdf and Invoice_7.pdf count
     ('invoice', re.compile(r'tax[\s_-]*invoice|(?<![a-z])invoice(?![a-z])|(?<![a-z])inv[\s_-]?\d', re.I)),
-    ('boq', re.compile(r'(?<![a-z])BOQ(?![a-z])|bill[\s_-]*of[\s_-]*quantit|quotation|(?<![a-z])quote(?![a-z])|estimate|proposal|pricing', re.I)),
+    ('boq', re.compile(r'(?<![a-z])BOQ(?![a-z])|bill[\s_-]*of[\s_-]*quantit', re.I)),
+    ('quote', re.compile(r'quotation|(?<![a-z])quote(?![a-z])|(?<![a-z])QTN(?![a-z])|estimate|proposal|commercial[\s_-]*offer|pricing', re.I)),
     ('po', re.compile(r'purchase[\s_-]*order|(?<![a-z])P\.?O(?![a-z])(?!\.?\s*box)|work[\s_-]*order', re.I)),
 )
-LABELS = {'po': 'PO', 'boq': 'BOQ', 'invoice': 'Bill', 'approval': 'Approval'}
+LABELS = {'po': 'PO', 'boq': 'BOQ', 'invoice': 'Bill', 'approval': 'Approval', 'quote': 'Quotation', 'document': 'Document'}
+# Any other file mailed to / from a known customer is kept as a document.
+DOCUMENT_EXT = READABLE | {'.docx', '.doc', '.xls', '.pptx', '.txt', '.zip', '.msg', '.eml'}
+# A customer matched this way is certain enough to file without asking.
+SURE_MATCH = ('contact ', 'CRM contact ', 'mail domain ', 'reference ', 'your choice')
+QUOTE_NO = re.compile(r'(?:quotation|quote|proposal|estimate|qtn|offer)\s*(?:number|no\.?|num|#|ref(?:erence)?|id)\s*[:#\-.]?\s*([A-Za-z0-9][A-Za-z0-9/\-_.]{1,40})', re.I)
+VALID = re.compile(r'(?:valid\s*(?:till|until|upto|up\s*to|for)|validity)\s*[:\-]?\s*([0-9]{1,2}[\-/. ][A-Za-z0-9]{1,9}[\-/. ][0-9]{2,4}|[0-9]{4}-[0-9]{2}-[0-9]{2})', re.I)
 
 
 # ---------------------------------------------------------------- Graph access
@@ -358,6 +365,13 @@ async def read_document(kind, content, extension, filename='', ocr=None):
                     fields[k] = more[k]
     except Exception:
         pass
+    if kind == 'quote':
+        number = QUOTE_NO.search(text or '') or QUOTE_NO.search(filename or '')
+        if number and re.search(r'\d', number[1]):
+            fields['quote_number'] = number[1].rstrip('.-/')
+        valid = billing_po.parse_date(VALID.search(text or '')[1]) if VALID.search(text or '') else None
+        if valid:
+            fields['valid_until'] = valid
     if kind == 'boq' and not fields.get('boq_ref'):
         stem = Path(filename).stem
         if stem:
@@ -409,6 +423,25 @@ async def apply(db, owner, message, kind, filename, content, text, fields, custo
         bits = [f"PO {values['po_number']}" if values['po_number'] else '', f"₹{cost}/month" if cost else '', f"dated {values['po_date']}" if values['po_date'] else '']
         detail = f"New {'PO' if kind == 'po' else 'planned service from BOQ'} “{name}”" + (f" ({', '.join(b for b in bits if b)})" if any(bits) else '') + f' (matched by {how}).'
         return f"{LABELS[kind]} for {customer['name']}: {name}", detail, {**fields, 'service_id': key}
+
+    if kind == 'quote':
+        number = (fields.get('quote_number') or '').strip()[:120]
+        if number and await ledger.one(db, 'SELECT id FROM billing_quotes WHERE owner_id=? AND customer_id=? AND number=?', (owner, customer['id'], number)):
+            return None
+        amount = fields.get('net_amount') or fields.get('total_amount')
+        sender = (((message.get('from') or {}).get('emailAddress') or {}).get('address') or '').lower()
+        ours = state.get('internal') and domain_of(sender) == state['internal']
+        stored = state.get('stored') or [{}]
+        key = str(uuid.uuid4())
+        row = {'customer_id': customer['id'], 'number': number, 'quote_date': (message.get('receivedDateTime') or '')[:10], 'valid_until': fields.get('valid_until') or '',
+               'title': (re.sub(r'^(?:re|fw|fwd)\s*:\s*', '', message.get('subject') or '', flags=re.I) or Path(filename).stem)[:200], 'amount': amount,
+               'currency': fields.get('currency') if re.fullmatch(r'[A-Z]{3}', fields.get('currency') or '') else 'INR', 'amount_basis': 'net' if fields.get('net_amount') else 'gross',
+               'status': 'sent' if ours else 'received', 'notes': f'Imported from {where}.', 'file_name': filename[:180], 'file_path': stored[0].get('path', ''), 'source': 'mail'}
+        await db.execute(f"INSERT INTO billing_quotes(id,owner_id,{','.join(row)},created_by) VALUES(?,?,{','.join('?' * len(row))},?)", (key, owner, *row.values(), ACTOR))
+        await ledger.audit(db, owner, ACTOR, 'quote', key, 'create', {}, {**row, 'source': 'mail'})
+        created.append({'type': 'quote', 'id': key})
+        detail = f"Quotation {number or '(no number read)'}" + (f", {row['currency']} {amount}" if amount else ', amount not read') + f" ({'sent by you' if ours else 'received'}; matched by {how})."
+        return f"Quotation for {customer['name']}: {row['title']}", detail, {**fields, 'quote_id': key}
 
     # Bill / invoice -> ledger entry marked "needs review".
     number = (fields.get('invoice_number') or '').strip()[:200]
@@ -483,17 +516,33 @@ async def bill_document(db, owner, customer_id, fields, filename, content, path,
     return key
 
 
+async def save_document(db, owner, graph, message, att, filename, internal, state, customer=None):
+    """Keep any other file from / to a known customer in their storage, without review."""
+    how = 'your choice'
+    if customer is None:
+        customer, how = match_customer(state['customers'], state['services'], message, '', internal)
+    if customer is None or not how.startswith(SURE_MATCH):
+        return None
+    content = await graph.attachment(message['id'], att['id'])
+    if not content or len(content) > MAX_FILE:
+        return None
+    stored = await archive(owner, customer['id'], graph, message, filename, content, state)
+    await record(db, owner, message, att['id'], 'document', 'saved', customer['id'], f"Document for {customer['name']}: {filename}",
+                 f"Saved in {customer['name']}'s storage (matched by {how}).", filename, {'stored': stored}, [])
+    return 'saved'
+
+
 async def process_attachment(db, owner, graph, message, att, internal, state, customer=None):
     """Import one attachment. Returns the item status written, or None if skipped."""
     filename = safe_name(att.get('name'))
     extension = Path(filename).suffix.lower()
-    if att.get('isInline') or extension not in READABLE or not (0 < int(att.get('size') or 0) <= MAX_FILE):
+    if att.get('isInline') or extension not in DOCUMENT_EXT or not (0 < int(att.get('size') or 0) <= MAX_FILE):
         return None
     if extension in ('.png', '.jpg', '.jpeg') and int(att.get('size') or 0) < 40_000:
         return None  # logos and signature images
-    kind = classify(filename, message.get('subject') or '')
+    kind = classify(filename, message.get('subject') or '') if extension in READABLE else None
     if not kind:
-        return None
+        return await save_document(db, owner, graph, message, att, filename, internal, state, customer)
     content = await graph.attachment(message['id'], att['id'])
     if not content or len(content) > MAX_FILE:
         return None
@@ -518,6 +567,7 @@ async def process_attachment(db, owner, graph, message, att, internal, state, cu
                      f"Could not tell which customer this {LABELS[kind]} belongs to. Choose the customer to import it.", filename, {'attachment_id': att['id'], 'stored': stored})
         return 'unmatched'
     stored = await archive(owner, customer['id'], graph, message, filename, content, state)
+    state['stored'], state['internal'] = stored, internal
     await enrich_customer(db, owner, customer, message, text, internal)
     result = await apply(db, owner, message, kind, filename, content, text, fields, customer, how, state, created)
     if result is None:
@@ -529,8 +579,16 @@ async def process_attachment(db, owner, graph, message, att, internal, state, cu
         await bill_document(db, owner, customer['id'], fields, filename, content, stored[0]['path'], created)
     if any(c['type'] == 'customer' for c in created):
         detail = f"New customer “{customer['name']}” created. " + detail
-    await record(db, owner, message, att['id'], kind, 'review', customer['id'], title, detail, filename, fields, created)
-    return 'review'
+    status = 'review'
+    if state.get('auto_approve') and how.startswith(SURE_MATCH) and not any(c['type'] == 'customer' for c in created):
+        entry = fields.get('entry_id')
+        if kind != 'invoice' or (entry and (fields.get('net_amount') or fields.get('total_amount'))):
+            if entry:
+                await db.execute("UPDATE billing_ledger SET status='recorded',updated_at=CURRENT_TIMESTAMP WHERE owner_id=? AND id=? AND status='needs_review'", (owner, entry))
+            status = 'approved'
+            detail = detail.replace('Marked “to check”', 'Filed automatically') + ' Approved automatically.'
+    await record(db, owner, message, att['id'], kind, status, customer['id'], title, detail, filename, fields, created)
+    return status
 
 
 async def process_approval(db, owner, graph, message, internal, state):
@@ -562,8 +620,8 @@ async def run(db, owner, graph, days=60, mailbox=''):
     if sync.get('last_run'):
         since = max(since, (datetime.fromisoformat(sync['last_run'][:10]) - timedelta(days=3)).date().isoformat())
     customers, services, distributors = await load(db, owner)
-    state = {'customers': customers, 'services': services, 'distributors': distributors, 'ocr': await workspace_config.ocr(owner)}
-    counts = {'review': 0, 'unmatched': 0, 'skipped': 0, 'checked': 0}
+    state = {'customers': customers, 'services': services, 'distributors': distributors, 'ocr': await workspace_config.ocr(owner), 'auto_approve': bool(sync.get('auto_approve', 1))}
+    counts = {'review': 0, 'approved': 0, 'saved': 0, 'unmatched': 0, 'skipped': 0, 'checked': 0}
     done = 0
     for message in await graph.messages(since, attachments_only=True):
         if done >= MAX_PER_RUN or time.monotonic() - started > RUN_SECONDS:
@@ -656,6 +714,9 @@ async def undo(db, owner, item):
             await db.execute('DELETE FROM billing_service_notes WHERE owner_id=? AND service_id=?', (owner, key))
             await remove_service_notes(db, owner, key)
             await db.execute('DELETE FROM billing_services WHERE owner_id=? AND id=?', (owner, key))
+            removed.append(kind)
+        elif kind == 'quote':
+            await db.execute("DELETE FROM billing_quotes WHERE owner_id=? AND id=? AND created_by=?", (owner, key, ACTOR))
             removed.append(kind)
         elif kind == 'entry':
             await db.execute('DELETE FROM billing_ledger WHERE owner_id=? AND id=?', (owner, key))

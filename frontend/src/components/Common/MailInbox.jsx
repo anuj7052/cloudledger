@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { Building2, CheckCheck, CheckCircle2, ChevronDown, Download, ExternalLink, Link2, Unlink, FileCheck2, FileSpreadsheet, Inbox, ScanText, Loader2, Mail, Receipt, RefreshCw, Undo2, UserPlus, X } from 'lucide-react';
+import { Building2, CheckCheck, CheckCircle2, ChevronDown, Download, ExternalLink, Link2, Unlink, FileCheck2, FileSpreadsheet, FileText, Inbox, Paperclip, ScanText, Loader2, Mail, Receipt, RefreshCw, Undo2, UserPlus, X } from 'lucide-react';
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
 import { downloadBlob } from '../../utils/csv';
@@ -17,8 +17,28 @@ const KIND = {
   boq: [FileSpreadsheet, 'text-violet-600 bg-violet-500/10', 'BOQ'],
   invoice: [Receipt, 'text-sky-600 bg-sky-500/10', 'Bill'],
   approval: [FileCheck2, 'text-emerald-600 bg-emerald-500/10', 'Approval'],
+  quote: [FileText, 'text-indigo-600 bg-indigo-500/10', 'Quotation'],
+  document: [Paperclip, 'text-slate-300 bg-slate-800', 'Document'],
 };
-const TABS = [['review', 'To review'], ['unmatched', 'Customer not found'], ['approved', 'Approved'], ['undone', 'Undone']];
+const TABS = [['company', 'By company'], ['review', 'To review'], ['unmatched', 'Customer not found'], ['approved', 'Approved'], ['saved', 'Documents'], ['undone', 'Undone']];
+const STATUS_TEXT = { review: ['To check', 'text-amber-600'], approved: ['Filed', 'text-emerald-600'], saved: ['Saved', 'text-emerald-600'], unmatched: ['Customer not found', 'text-rose-500'] };
+
+/* Imported items grouped by company, then by mail, each with its files. */
+function byCompany(items) {
+  const groups = new Map();
+  for (const i of items) {
+    if (['undone', 'ignored', 'skipped'].includes(i.status)) continue;
+    const key = i.customer_id || '';
+    if (!groups.has(key)) groups.set(key, { id: key, name: i.customer_name || (key ? 'Customer' : 'Customer not found'), mails: new Map(), files: 0, last: '' });
+    const g = groups.get(key);
+    if (!g.mails.has(i.message_id)) g.mails.set(i.message_id, { id: i.message_id, subject: i.mail_subject, from: i.mail_from, date: i.mail_date, link: i.web_link, items: [] });
+    g.mails.get(i.message_id).items.push(i);
+    g.files += 1;
+    if ((i.mail_date || '') > g.last) g.last = i.mail_date || '';
+  }
+  return [...groups.values()].map(g => ({ ...g, mails: [...g.mails.values()].sort((a, b) => (b.date || '').localeCompare(a.date || '')) }))
+    .sort((a, b) => (!a.id) - (!b.id) || a.name.localeCompare(b.name));
+}
 const btn = 'inline-flex h-7 items-center gap-1 rounded-md border border-slate-700 px-2 text-xs font-medium text-slate-300 hover:border-[#ea580c] hover:text-[#c2410c] disabled:opacity-50';
 const primary = 'inline-flex h-7 items-center gap-1 rounded-md bg-[#ea580c] px-2.5 text-xs font-semibold text-white hover:bg-[#c2410c] disabled:opacity-50';
 const day = d => (d ? new Date(`${d.slice(0, 10)}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
@@ -30,7 +50,8 @@ const ago = iso => {
 
 function recordLink(item) {
   if (!item.customer_id) return '';
-  const view = item.kind === 'invoice' ? 'monthly' : 'services';
+  if (item.kind === 'document') return `/azure-billing?customer=${encodeURIComponent(item.customer_id)}&view=timeline`;
+  const view = item.kind === 'invoice' ? 'monthly' : item.kind === 'quote' ? 'quotes' : 'services';
   const month = item.kind === 'invoice' && item.fields?.period ? `&month=${item.fields.period}&review=1` : '';
   return `/azure-billing?customer=${encodeURIComponent(item.customer_id)}&view=${view}${month}`;
 }
@@ -53,7 +74,7 @@ function Assign({ item, customers, onDone }) {
 
 export default function MailInbox({ customerId = '', customers = [], canEdit = false, onChanged, autoRun = false, collapsible = false }) {
   const [data, setData] = useState(null);
-  const [tab, setTab] = useState('review');
+  const [tab, setTab] = useState('company');
   const [busy, setBusy] = useState('');
   const [open, setOpen] = useState(!collapsible);
   const [error, setError] = useState('');
@@ -91,13 +112,16 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
       return total;
     }, rereadSummary);
   const rereadOne = item => act(item.id, () => api.rereadMailItem(item.id), r => ({ updated: `Amount updated: ${r.amount} (${r.basis === 'net' ? 'before tax' : 'with tax'})`, unchanged: 'The amount was already right', not_read: 'No amount could be read from this file', kept: 'This bill was already checked; its amount is kept', no_file: 'The saved file was not found' }[r.result] || 'Done'));
-  const importNow = () => act('run', () => api.runMailImport(60), r => `Checked ${r.checked} mail${r.checked === 1 ? '' : 's'}: ${r.review} imported, ${r.unmatched} need a customer.`);
+  const importNow = () => act('run', () => api.runMailImport(60), r => `Checked ${r.checked} mail${r.checked === 1 ? '' : 's'}: ${(r.approved || 0) + (r.saved || 0)} filed, ${r.review} to check, ${r.unmatched} need a customer.`);
   const connect = () => act('connect', async () => { const s = await api.connectMail(); toast.success(`Mail connected: ${s.mailbox}. Reading the last 60 days…`); return api.runMailImport(60); },
-    r => `Checked ${r.checked} mail${r.checked === 1 ? '' : 's'}: ${r.review} imported, ${r.unmatched} need a customer.`);
+    r => `Checked ${r.checked} mail${r.checked === 1 ? '' : 's'}: ${(r.approved || 0) + (r.saved || 0)} filed, ${r.review} to check, ${r.unmatched} need a customer.`);
   const disconnect = () => window.confirm(`Disconnect ${data?.sync?.mailbox || 'mail'}? No more mail is read. Items already imported stay here until you undo them.`)
     && act('disconnect', api.disconnectMail, 'Mail disconnected. No more mail will be read.');
 
   const items = (data?.items || []).filter(i => (tab === 'undone' ? ['undone', 'ignored'].includes(i.status) : i.status === tab));
+  const companies = tab === 'company' ? byCompany(data?.items || []) : [];
+  const fileButtons = item => (item.fields?.stored || []).map((f, i) => <button key={f.path} type="button" className={btn} title={`Saved copy in billing storage (${f.stored === 'app_disk' ? 'app disk, moves to Blob automatically' : 'Blob'})`} onClick={() => api.downloadMailItemFile(item.id, i).then(b => downloadBlob(b, f.name)).catch(e => toast.error(errorMessage(e)))}><Download className="h-3 w-3" />{f.name === 'message.eml' ? 'Saved mail' : 'File'}</button>);
+  const setAuto = on => act('auto', () => api.setMailAutoApprove(on), on ? 'Sure matches are now filed automatically' : 'Everything now waits for your review');
   const counts = data?.counts || {};
   const waiting = (counts.review || 0) + (counts.unmatched || 0);
   const sync = data?.sync || {};
@@ -125,11 +149,42 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
       {error && <p role="alert" className="mx-4 mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600">{error}</p>}
       <nav role="tablist" className="flex gap-1 border-y border-slate-800 bg-slate-950/40 px-3 py-1.5">
         {TABS.map(([k, label]) => {
-          const n = k === 'undone' ? (counts.undone || 0) + (counts.ignored || 0) : counts[k] || 0;
+          const n = k === 'company' ? new Set((data?.items || []).filter(i => !['undone', 'ignored', 'skipped'].includes(i.status)).map(i => i.customer_id)).size : k === 'undone' ? (counts.undone || 0) + (counts.ignored || 0) : counts[k] || 0;
           return <button key={k} role="tab" type="button" aria-selected={tab === k} onClick={() => setTab(k)} className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${tab === k ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>{label}<span className={`tabular-nums ${n && (k === 'review' || k === 'unmatched') ? 'text-amber-500' : 'text-slate-500'}`}>{n}</span></button>;
         })}
       </nav>
-      {!data ? <p className="px-4 py-6 text-sm text-slate-400" role="status">Loading…</p> : !items.length ? <div className="px-4 py-8 text-center">
+      {canEdit && data && <label className="flex items-center gap-2 border-b border-slate-800 px-4 py-2 text-xs text-slate-400"><input type="checkbox" className="accent-[#ea580c]" checked={sync.auto_approve !== false} disabled={!!busy} onChange={e => setAuto(e.target.checked)} />File automatically when the company is certain (contact, CRM contact, mail domain or PO reference). Bills without a readable amount still wait for you. Every file is saved in the company's storage either way.</label>}
+      {tab === 'company' && data ? (!companies.length ? <p className="px-4 py-8 text-center text-sm text-slate-500">No mail imported yet.</p> : <div className="divide-y divide-slate-800">
+        {companies.map(g => <details key={g.id || 'none'} open={companies.length <= 3} className="group">
+          <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 hover:bg-slate-800/30">
+            <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${g.id ? 'bg-[#ffedd5] text-[#c2410c]' : 'bg-rose-500/10 text-rose-500'}`}><Building2 className="h-4 w-4" /></span>
+            <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold text-slate-100">{g.name}</span><span className="text-[11px] text-slate-500">{g.mails.length} mail{g.mails.length === 1 ? '' : 's'} · {g.files} file{g.files === 1 ? '' : 's'}{g.last && ` · last ${day(g.last)}`}</span></span>
+            {g.id && !customerId && <Link to={`/azure-billing?customer=${encodeURIComponent(g.id)}&view=timeline`} onClick={e => e.stopPropagation()} className={btn}>Open company</Link>}
+            <ChevronDown className="h-4 w-4 text-slate-500 transition group-open:rotate-180" />
+          </summary>
+          <ul className="space-y-2 bg-slate-950/30 px-4 py-3">{g.mails.map(m => <li key={m.id} className="rounded-lg border border-slate-800 bg-slate-900">
+            <div className="flex flex-wrap items-center gap-2 border-b border-slate-800/70 px-3 py-2">
+              <Mail className="h-3.5 w-3.5 shrink-0 text-slate-500" /><span className="min-w-0 flex-1 truncate text-xs font-medium text-slate-200">{m.subject || '(no subject)'}</span>
+              <span className="text-[11px] text-slate-500">{m.from} · {day(m.date)}</span>
+              {m.link && <a className={btn} href={m.link} target="_blank" rel="noreferrer noopener"><ExternalLink className="h-3 w-3" />Mail</a>}
+            </div>
+            <ul className="divide-y divide-slate-800/60">{m.items.map(item => {
+              const [Icon, cls, label] = KIND[item.kind] || KIND.document;
+              const [st, stCls] = STATUS_TEXT[item.status] || [item.status, 'text-slate-500'];
+              const link = recordLink(item);
+              return <li key={item.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
+                <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${cls}`}><Icon className="h-3 w-3" />{label}</span>
+                <span className="min-w-0 flex-1"><span className="block truncate text-xs text-slate-200">{item.filename || item.title}</span><span className="block truncate text-[11px] text-slate-500">{item.detail}</span></span>
+                <span className={`text-[11px] font-medium ${stCls}`}>{st}</span>
+                {fileButtons(item)}
+                {link && <Link className={btn} to={link}>Open</Link>}
+                {canEdit && item.status === 'review' && <button type="button" className={primary} disabled={!!busy} onClick={() => act(item.id, () => api.approveMailItem(item.id), 'Approved')}><CheckCircle2 className="h-3 w-3" />Approve</button>}
+                {canEdit && item.status === 'unmatched' && <Assign item={item} customers={customers} onDone={() => { load(); onChanged?.(); }} />}
+              </li>;
+            })}</ul>
+          </li>)}</ul>
+        </details>)}
+      </div>) : !data ? <p className="px-4 py-6 text-sm text-slate-400" role="status">Loading…</p> : !items.length ? <div className="px-4 py-8 text-center">
         <Mail className="mx-auto h-6 w-6 text-slate-500" />
         <p className="mt-2 text-sm font-medium text-slate-200">{tab === 'review' ? 'Nothing waiting for review' : tab === 'unmatched' ? 'Every mail was matched to a customer' : 'Nothing here'}</p>
         {tab === 'review' && !sync.connected && <p className="mt-1 text-xs text-slate-500">Click “Connect my mail”. After that it runs on its own; disconnect any time.</p>}
@@ -150,7 +205,7 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {(item.fields?.stored || []).map((f, i) => <button key={f.path} type="button" className={btn} title={`Saved copy in billing storage (${f.stored === 'app_disk' ? 'app disk, moves to Blob automatically' : 'Blob'})`} onClick={() => api.downloadMailItemFile(item.id, i).then(b => downloadBlob(b, f.name)).catch(e => toast.error(errorMessage(e)))}><Download className="h-3 w-3" />{f.name === 'message.eml' ? 'Saved mail' : 'File'}</button>)}
+              {fileButtons(item)}
               {item.web_link && <a className={btn} href={item.web_link} target="_blank" rel="noreferrer noopener" title="Open the mail in Outlook"><ExternalLink className="h-3 w-3" />Mail</a>}
               {link && item.status !== 'undone' && <Link className={btn} to={link} title="Open the record to check or correct it">Open &amp; edit</Link>}
               {canEdit && item.kind === 'invoice' && item.fields?.entry_id && ['review', 'approved'].includes(item.status) && <button type="button" className={btn} disabled={!!busy} onClick={() => rereadOne(item)} title="Read this bill's amount again from the saved file">{busy === item.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <ScanText className="h-3 w-3" />}Read amount again</button>}

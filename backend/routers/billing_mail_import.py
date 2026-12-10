@@ -68,7 +68,7 @@ async def sync_state(db, owner):
     connected = bool(sync.get('connected')) and bool(sync.get('mailbox'))
     return {'connected': connected, 'mailbox': sync.get('mailbox', '') if connected else '', 'connected_by': sync.get('connected_by', '') if connected else '',
             'connected_at': sync.get('connected_at', '') if connected else '', 'last_run': sync.get('last_run', ''),
-            'last_result': json.loads(sync.get('last_result') or '{}'), 'background': background_enabled() and connected and await workspace_config.is_home(owner)}
+            'last_result': json.loads(sync.get('last_result') or '{}'), 'auto_approve': bool(sync.get('auto_approve', 1)), 'background': background_enabled() and connected and await workspace_config.is_home(owner)}
 
 
 @router.get('/mail-import/status')
@@ -159,6 +159,21 @@ async def item_file(item_id: str, index: int, user=Depends(get_current_user), db
     content = await blob.download(owner, folder, path)
     return Response(content, media_type='message/rfc822' if path.endswith('.eml') else 'application/octet-stream',
                     headers={'Content-Disposition': f"attachment; filename*=UTF-8''{_quote(files[index]['name'], safe='')}", 'Cache-Control': 'no-store'})
+
+
+class AutoInput(BaseModel):
+    auto_approve: bool
+
+
+@router.put('/mail-import/settings')
+async def mail_settings(body: AutoInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    """File sure matches automatically (on) or keep everything for review (off)."""
+    owner = user['account_id']
+    await db.execute('INSERT INTO billing_mail_sync(owner_id,mailbox,connected,auto_approve) VALUES(?,?,0,?) ON CONFLICT(owner_id) DO UPDATE SET auto_approve=excluded.auto_approve',
+                     (owner, '', int(body.auto_approve)))
+    await ledger.audit(db, owner, user['user_id'], 'mail_connection', str(owner), 'settings', {}, {'auto_approve': body.auto_approve})
+    await db.commit()
+    return await sync_state(db, owner)
 
 
 REREAD_BATCH = 25
