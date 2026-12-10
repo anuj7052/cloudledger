@@ -134,7 +134,7 @@ function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
     {!!customer.archived && <BillingNotice>This customer is archived. Restore it in Customer details to make changes.</BillingNotice>}
     {error && <BillingNotice error>{error}</BillingNotice>}{message && <BillingNotice>{message}</BillingNotice>}
     <ProfileTabs value={view} onChange={setView} items={[['timeline', 'Timeline', History], ['quotes', 'Quotations', FileSignature], ['services', 'Services & POs', Layers], ['monthly', 'Monthly billing', CalendarRange], ['bills', 'Bills & uploads', FileText, pending], ['mail', 'Mail', Mail], ['crm', 'CRM', Handshake], ['details', 'Customer details', Building2]]} />
-    {view === 'mail' && <div className="space-y-4"><MailInbox customerId={customer.id} canEdit={canEdit} /><CustomerMail customerId={customer.id} canEdit={canEdit} /></div>}
+    {view === 'mail' && <div className="space-y-3"><MailInbox customerId={customer.id} canEdit={canEdit} /><OutlookConversations customerId={customer.id} canEdit={canEdit} /></div>}
     {view === 'timeline' && <CustomerTimeline key={`${params.get('mode') || ''}:${params.get('step') || ''}`} customer={customer} canEdit={canEdit} initialMode={params.get('mode') === 'trail' ? 'trail' : 'events'} focusStep={Number(params.get('step')) || 0} onOpenView={v => setView(v)} onOpenMonth={month => setParams(p => { const n = new URLSearchParams(p); n.set('view', 'monthly'); n.set('month', month); n.delete('review'); return n; })} />}
     {view === 'quotes' && <CustomerQuotes customer={customer} canEdit={canEdit} />}
     {view === 'crm' && <CustomerCrm customer={customer} canEdit={canEdit} onCustomerChanged={onCustomerChanged} />}
@@ -276,4 +276,12 @@ export default function AzureBilling() {
 
 function DeleteDocButton({ doc, busy, run, onDone }) {
   return <button className="inline-flex items-center gap-1 text-xs font-medium text-rose-500 hover:underline" disabled={busy} onClick={() => { if (window.confirm(`Delete ${doc.filename}? The bill and its uploaded file are removed for good. This cannot be undone.`)) run(async () => { await api.deleteBillingDocument(doc.id); onDone(); }); }}>Delete bill</button>;
+}
+
+
+/* Outlook conversations are many; show them only when asked. */
+function OutlookConversations({ customerId, canEdit }) {
+  const [open, setOpen] = useState(false);
+  if (!open) return <button type="button" onClick={() => setOpen(true)} className="flex w-full items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 px-4 py-2.5 text-left text-sm text-slate-300 hover:border-slate-600"><Mail size={15} className="text-slate-500" /><span className="flex-1">Outlook conversations with this customer</span><span className="text-xs text-[#c2410c]">Show</span></button>;
+  return <div className="space-y-2"><button type="button" onClick={() => setOpen(false)} className="text-xs text-slate-400 hover:text-slate-100">Hide Outlook conversations</button><CustomerMail customerId={customerId} canEdit={canEdit} /></div>;
 }
