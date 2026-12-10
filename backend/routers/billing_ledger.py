@@ -486,7 +486,9 @@ async def get_extra_charge(charge_id: str, user=Depends(get_current_user), db=De
 @router.put('/extra-charges/{charge_id}')
 async def update_extra_charge(charge_id: str, body: ExtraChargeInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
     owner = user['account_id']
-    before = await extra_charge_for(db, owner, charge_id)
+    before = await extra_with_payments(db, owner, await extra_charge_for(db, owner, charge_id))
+    if before['received_amount'] is not None and body.amount < Decimal(before['received_amount']) - Decimal('0.005'):
+        raise HTTPException(422, f"{before['currency']} {before['received_amount']} is already received; the amount can't be less.")
     values = extra_values(body)
     await db.execute(f"UPDATE billing_extra_charges SET {','.join(f'{k}=?' for k in values)} WHERE owner_id=? AND id=?", (*values.values(), owner, charge_id))
     await ledger.audit(db, owner, user['user_id'], 'extra_charge', charge_id, 'update', {k: before[k] for k in values}, values)
@@ -501,6 +503,23 @@ async def record_payment(charge_id: str, body: PaymentInput, user=Depends(requir
     if body.amount > Decimal(charge['balance']) + Decimal('0.005'):
         raise HTTPException(422, f"Only {charge['currency']} {charge['balance']} is still due on this charge.")
     await add_payment(db, owner, user, charge_id, body.amount, body.received_on, body.mode, body.reference, body.note)
+    await db.commit()
+    return await get_extra_charge(charge_id, user, db)
+
+
+@router.put('/extra-charges/{charge_id}/payments/{payment_id}')
+async def update_payment(charge_id: str, payment_id: str, body: PaymentInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    owner = user['account_id']
+    charge = await extra_with_payments(db, owner, await extra_charge_for(db, owner, charge_id))
+    row = await ledger.one(db, 'SELECT * FROM billing_extra_payments WHERE owner_id=? AND charge_id=? AND id=?', (owner, charge_id, payment_id))
+    if not row:
+        raise HTTPException(404, 'Payment not found.')
+    room = Decimal(charge['balance']) + Decimal(row['amount'])
+    if body.amount > room + Decimal('0.005'):
+        raise HTTPException(422, f"At most {charge['currency']} {room:.2f} can be received on this charge.")
+    after = {'amount': str(body.amount), 'received_on': body.received_on.isoformat(), 'mode': body.mode, 'reference': body.reference.strip(), 'note': body.note.strip()}
+    await db.execute('UPDATE billing_extra_payments SET amount=?,received_on=?,mode=?,reference=?,note=? WHERE owner_id=? AND id=?', (*after.values(), owner, payment_id))
+    await ledger.audit(db, owner, user['user_id'], 'extra_charge', charge_id, 'payment_update', {k: row[k] for k in after}, after)
     await db.commit()
     return await get_extra_charge(charge_id, user, db)
 

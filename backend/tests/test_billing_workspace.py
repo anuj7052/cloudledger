@@ -47,7 +47,8 @@ def test_review_rejects_nan_and_bad_period():
 
 
 def test_extraction_does_not_turn_gross_total_or_dollars_into_net_usd():
-    assert invoices.suggestions("Invoice No: INV-9\nTotal: $120.00") == {"invoice_number": "INV-9"}
+    # A gross total is never read as the amount before tax, and '$' alone sets no currency.
+    assert invoices.suggestions("Invoice No: INV-9\nTotal: $120.00") == {"invoice_number": "INV-9", "total_amount": "120.00"}
     values = invoices.suggestions("Subtotal INR 1,200.50\nTax amount INR 216.09")
     assert values["net_amount"] == "1200.50" and values["currency"] == "INR"
 

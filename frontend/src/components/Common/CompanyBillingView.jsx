@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { FileText, Loader2 } from 'lucide-react';
 import * as api from '../../api/client';
+import ExtraChargeInvoice from './ExtraChargeInvoice';
+import { PAYMENT_STATE_STYLE } from '../../utils/extraCharge';
+import { useCanAdminister } from '../../hooks/useCanAdminister';
 
 /*
  * Everything for one company in the selected period: month-by-month billing,
@@ -16,6 +19,9 @@ const card = 'rounded-xl border border-slate-800 bg-slate-900';
 
 export default function CompanyBillingView({ customerId, from, to }) {
   const [data, setData] = useState(null);
+  const [invoiceFor, setInvoiceFor] = useState('');
+  const canEdit = useCanAdminister();
+  const extraChanged = d => setData(v => ({ ...v, extras: v.extras.map(x => (x.id === d.id ? { ...x, ...d } : x)) }));
   useEffect(() => {
     let live = true;
     Promise.all([api.getBillingLedger(customerId), api.listBillingExtraCharges(customerId).catch(() => ({ items: [] })), api.listBillingServices(customerId).catch(() => ({ items: [] })), api.listCombinedBills(customerId).catch(() => ({ items: [] }))])
@@ -92,24 +98,25 @@ export default function CompanyBillingView({ customerId, from, to }) {
       <section className={card}>
         <h3 className="border-b border-slate-800 px-5 py-3 font-semibold text-slate-100">Invoices & payments in this period ({entries.length + extras.length})</h3>
         <div className="overflow-x-auto"><table className="w-full min-w-[56rem] text-sm">
-          <thead><tr className="border-b border-slate-800 text-left text-xs text-slate-500">{['Month', 'Subscription / charge', 'Invoice', 'Billed', 'Distributor', 'Received', 'Payment remark'].map(h => <th key={h} className={`px-4 py-2.5 font-medium ${['Billed', 'Received'].includes(h) ? 'text-right' : ''}`}>{h}</th>)}</tr></thead>
+          <thead><tr className="border-b border-slate-800 text-left text-xs text-slate-500">{['Month', 'Subscription / charge', 'Invoice', 'Billed', 'Distributor', 'Received', 'Status / remark'].map(h => <th key={h} className={`px-4 py-2.5 font-medium ${['Billed', 'Received'].includes(h) ? 'text-right' : ''}`}>{h}</th>)}</tr></thead>
           <tbody>
             {[...entries.map(e => ({ ...e, _k: e.id, label: `${e.workload}${e.billing_type && e.billing_type !== 'Azure usage' ? ` · ${e.billing_type}` : ''}`, billed: e.customer_amount })), ...extras.map(x => ({ ...x, _k: `x${x.id}`, label: `${x.charge_type.startsWith('Tenant bill') ? '' : 'Extra · '}${x.charge_type}${x.description ? ` · ${x.description}` : ''}`, billed: x.amount }))]
               .sort((a, b) => b.period.localeCompare(a.period)).map(r => (
-                <tr key={r._k} className="border-b border-slate-800/60 last:border-0">
+                <tr key={r._k} onClick={r.payment_state ? () => setInvoiceFor(r.id) : undefined} title={r.payment_state ? 'Open invoice & payments' : undefined} className={`border-b border-slate-800/60 last:border-0 ${r.payment_state ? 'cursor-pointer hover:bg-slate-800/40' : ''}`}>
                   <td className="whitespace-nowrap px-4 py-2.5 text-slate-300">{monthName(r.period)}</td>
                   <td className="max-w-[16rem] truncate px-4 py-2.5 text-slate-200" title={r.label}>{r.label}</td>
                   <td className="px-4 py-2.5 text-slate-400">{r.invoice_number || '—'}</td>
                   <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">{fmt(num(r.billed), r.currency)}</td>
                   <td className="px-4 py-2.5 text-xs text-slate-400">{r.distributor ? `${r.distributor}${r.distributor_amount != null ? ` · ${fmt(num(r.distributor_amount), r.currency)}` : ''}` : '—'}</td>
-                  <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">{r.received_amount != null ? fmt(num(r.received_amount), r.currency) : '—'}</td>
-                  <td className="max-w-[14rem] truncate px-4 py-2.5 text-xs text-slate-400" title={r.payment_status}>{r.payment_status || '—'}</td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">{r.received_amount != null ? fmt(num(r.received_amount), r.currency) : '—'}{r.payment_state && num(r.balance) > 0.005 && <span className="block text-[11px] text-amber-500">due {fmt(num(r.balance), r.currency)}</span>}</td>
+                  <td className="max-w-[14rem] truncate px-4 py-2.5 text-xs text-slate-400" title={r.payment_status}>{r.payment_state ? <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${PAYMENT_STATE_STYLE[r.payment_state]}`}>{r.payment_status}</span> : r.payment_status || '—'}</td>
                 </tr>
               ))}
           </tbody>
         </table></div>
       </section>
       <Link to={`/azure-billing?customer=${encodeURIComponent(customerId)}`} className="inline-block text-sm font-medium text-[#c2410c] hover:underline">Open full customer page →</Link>
+      {invoiceFor && <ExtraChargeInvoice chargeId={invoiceFor} canEdit={canEdit} onClose={() => setInvoiceFor('')} onChanged={extraChanged} />}
     </div>
   );
 }

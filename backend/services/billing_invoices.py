@@ -17,24 +17,119 @@ from core.config import settings
 KINDS = ("customer", "distributor", "azure_usage")
 
 
+# A money figure: Indian (1,23,456.00) or western (123,456.00) grouping, or a
+# plain number with decimals / at least 3 digits. Not a percentage, not part of
+# a longer number.
+MONEY = re.compile(r"(?<![\w.,/-])(?:₹|Rs\.?|INR|USD|US\$|\$|EUR|€|GBP|£)?\s*(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+\.\d{1,2}|\d{3,})(?![\d,]|\.\d|\s*%)")
+NET = re.compile(r"taxable\s*(?:value|amount|amt)|total\s*taxable|sub[\s\-]?total|(?:total|amount)\s*(?:before|excl\.?|excluding|without|w/o)\s*(?:tax|gst)|assessable\s*value", re.I)
+TAX = re.compile(r"total\s*(?:tax|gst)\b(?!\s*able)|(?:tax|gst)\s*amount|total\s*(?:igst|cgst\s*\+\s*sgst)", re.I)
+TOTAL = re.compile(r"grand\s*total|(?:total\s*)?invoice\s*(?:total|value|amount|amt)|total\s*(?:amount|amt|value)|amount\s*(?:payable|due|chargeable)|net\s*(?:payable|amount)|balance\s*due|total\s*(?:payable|due)|total\s*\((?:inr|rs\.?|₹|usd)\)", re.I)
+IN_WORDS = re.compile(r"in\s*words|rupees\s+[a-z]", re.I)
+SKIP = re.compile(r"\b(?:hsn|sac|gstin|pan|cin|phone|mobile|tel|a/c|account|ifsc|pin\s*code|po\s*(?:no|number)|invoice\s*(?:no|number|date)|date)\b", re.I)
+
+
+def _money(raw):
+    try:
+        value = Decimal(raw.replace(",", ""))
+    except Exception:
+        return None
+    return value if value > 0 else None
+
+
+def _figures(line):
+    """Money figures on a line, skipping years and long id-like numbers."""
+    out = []
+    for m in MONEY.finditer(line):
+        raw = m[1]
+        if "," not in raw and "." not in raw and (len(raw) > 9 or re.fullmatch(r"(?:19|20)\d{2}", raw)):
+            continue
+        value = _money(raw)
+        if value is not None:
+            out.append(value)
+    return out
+
+
+def amounts(text):
+    """Net (before tax), tax and total read from invoice text, line by line.
+
+    The label and its figure may be far apart on a table row ("Taxable Value  18%  1,00,000.00")
+    or on the next line, so the last figure on the label's line is taken, else the first
+    figure on the next line. Returns {'net_amount', 'tax_amount', 'total_amount'} as strings."""
+    lines = [ln.strip() for ln in (text or "").splitlines()]
+    found = {"net": [], "tax": [], "total": [], "igst": [], "cgst": [], "sgst": [], "bare": []}
+
+    def figure(i):
+        figs = _figures(lines[i])
+        if figs:
+            return figs[-1]
+        if i + 1 < len(lines) and len(lines[i + 1]) <= 40 and not IN_WORDS.search(lines[i + 1]):
+            nxt = _figures(lines[i + 1])
+            return nxt[0] if nxt else None
+        return None
+
+    for i, line in enumerate(lines):
+        if not line or IN_WORDS.search(line):
+            continue
+        label = line.split(":")[0] if ":" in line[:60] else line
+        if NET.search(line):
+            key = "net"
+        elif TAX.search(line):
+            key = "tax"
+        elif TOTAL.search(line):
+            key = "total"
+        elif re.match(r"(?:igst|integrated\s*tax)\b", line, re.I):
+            key = "igst"
+        elif re.match(r"(?:cgst|central\s*tax)\b", line, re.I):
+            key = "cgst"
+        elif re.match(r"(?:sgst|utgst|state\s*tax)\b", line, re.I):
+            key = "sgst"
+        elif re.match(r"total\b", line, re.I):
+            key = "bare"
+        else:
+            continue
+        if key in ("net", "total") and SKIP.search(label) and not re.search(r"total|taxable|payable", label, re.I):
+            continue
+        value = figure(i)
+        if value is not None:
+            found[key].append(value)
+
+    net = max(found["net"]) if found["net"] else None
+    total = max(found["total"]) if found["total"] else (max(found["bare"]) if found["bare"] else None)
+    tax = max(found["tax"]) if found["tax"] else None
+    if tax is None and (found["igst"] or (found["cgst"] and found["sgst"])):
+        tax = found["igst"][-1] if found["igst"] else found["cgst"][-1] + found["sgst"][-1]
+    if net is not None and total is not None and net > total:
+        net, total = (total, net) if tax is None else (net, None)
+    if net is None and total is not None and tax is not None and tax < total:
+        net = total - tax
+    if total is None and net is not None and tax is not None:
+        total = net + tax
+    if net is not None and total is not None and tax is None and total > net:
+        tax = total - net
+    out = {}
+    for key, value in (("net_amount", net), ("tax_amount", tax), ("total_amount", total)):
+        if value is not None:
+            out[key] = f"{value:.2f}"
+    return out
+
+
+INVOICE_NO = re.compile(r"(?:tax\s*)?(?:invoice|inv\.?|bill)\s*(?:number|no\.?|num|#|id)\s*[:#\-.]?\s*([A-Za-z0-9][A-Za-z0-9/\-_.]{1,40})", re.I)
+
+
 def suggestions(text):
     out = {}
-    patterns = {
-        "invoice_number": r"(?:invoice\s*(?:number|no\.?|#))\s*[:\-]?\s*([A-Za-z0-9/\-]+)",
-        "net_amount": r"(?:subtotal|sub.total|taxable\s*(?:value|amount)|total\s*(?:excluding|excl\.?)\s*tax)\s*[:\-]?\s*(?:[A-Z]{3}|[₹$€£])?\s*([0-9,]+\.\d{2})",
-        "tax_amount": r"(?:total\s*tax|tax\s*amount)\s*[:\-]?\s*(?:[A-Z]{3}|[₹$€£])?\s*([0-9,]+\.\d{2})",
-    }
-    for field, pattern in patterns.items():
-        match = re.search(pattern, text, re.I)
-        if match:
-            out[field] = match[1].replace(",", "") if field.endswith("amount") else match[1]
-    currency = re.search(r"\b(INR|USD|EUR|GBP|AUD|CAD|AED|SGD)\b", text)
+    for match in INVOICE_NO.finditer(text or ""):
+        value = match[1].rstrip(".-/")
+        if re.search(r"\d", value) and not re.fullmatch(r"(?:date|dated|dt)", value, re.I):
+            out["invoice_number"] = value
+            break
+    out.update(amounts(text))
+    currency = re.search(r"\b(INR|USD|EUR|GBP|AUD|CAD|AED|SGD)\b", text or "")
     if currency:
         out["currency"] = currency[1]
-    elif "₹" in text:
+    elif "₹" in (text or "") or re.search(r"\bRs\.?\s*\d", text or ""):
         out["currency"] = "INR"
-    # '$' alone is ambiguous. Do not guess a currency or interpret a gross total
-    # as revenue excluding tax.
+    # '$' alone is ambiguous: no currency is guessed.
     return out
 
 
@@ -64,7 +159,11 @@ async def extract_invoice(content, extension, ocr=None):
     except Exception:
         text = ""
     if text.strip():
-        return {"method": "embedded_text", "suggestions": suggestions(text)}, "Review extracted suggestions against the original document. Only the first 10 PDF pages / 500 spreadsheet rows were inspected."
+        found = suggestions(text)
+        # A PDF whose text layer has no readable total (scanned pages with a thin text
+        # layer, amounts drawn as images) is worth sending to OCR when it is connected.
+        if found.get("net_amount") or found.get("total_amount") or extension != ".pdf" or not ocr:
+            return {"method": "embedded_text", "suggestions": found}, "Review extracted suggestions against the original document. Only the first 10 PDF pages / 500 spreadsheet rows were inspected."
     if extension in (".csv", ".xlsx"):
         return {"method": "manual", "suggestions": {}}, "No readable invoice totals were extracted. Enter and verify the amounts manually."
     if not ocr:
@@ -77,7 +176,7 @@ async def extract_invoice(content, extension, ocr=None):
     fields = ((result.get("documents") or [{}])[0]).get("fields", {})
     values = {}
     confidence = {}
-    for field, key in (("SubTotal", "net_amount"), ("TotalTax", "tax_amount"), ("InvoiceId", "invoice_number")):
+    for field, key in (("SubTotal", "net_amount"), ("TotalTax", "tax_amount"), ("InvoiceTotal", "total_amount"), ("AmountDue", "amount_due"), ("InvoiceId", "invoice_number")):
         entry = fields.get(field, {})
         if field == "InvoiceId":
             value = entry.get("valueString")
@@ -89,6 +188,20 @@ async def extract_invoice(content, extension, ocr=None):
         if value is not None:
             values[key] = str(value)
             confidence[key] = entry.get("confidence")
+    due = values.pop("amount_due", None)
+    if not values.get("total_amount") and due:
+        values["total_amount"] = due
+    if not values.get("net_amount") and values.get("total_amount") and values.get("tax_amount"):
+        try:
+            net = Decimal(values["total_amount"]) - Decimal(values["tax_amount"])
+            if net > 0:
+                values["net_amount"] = f"{net:.2f}"
+        except Exception:
+            pass
+    if not (values.get("net_amount") or values.get("total_amount")):
+        # The invoice model found no totals: read the page text OCR returned.
+        for k, v in amounts(result.get("content") or "").items():
+            values.setdefault(k, v)
     return {"method": "azure_invoice_ocr", "suggestions": values, "confidence": confidence}, "OCR suggestions require review. Multiple invoices in one file must be uploaded separately."
 
 

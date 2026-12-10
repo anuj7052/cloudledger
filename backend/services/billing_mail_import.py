@@ -497,6 +497,10 @@ async def process_attachment(db, owner, graph, message, att, internal, state, cu
     if not content or len(content) > MAX_FILE:
         return None
     text, fields = await read_document(kind, content, extension, filename, state.get('ocr'))
+    if kind == 'invoice' and not (fields.get('net_amount') or fields.get('total_amount')):
+        # Nothing readable in the file: the mail itself often says "invoice amount INR 1,18,000".
+        for k, v in invoices.amounts(f"{message.get('subject') or ''}\n{message.get('bodyPreview') or ''}").items():
+            fields.setdefault(k, v)
     how = 'your choice'
     created = []
     if customer is None:

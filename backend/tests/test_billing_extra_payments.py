@@ -45,6 +45,16 @@ async def test_extra_charge_payments_invoice_view_and_pending(db):  # noqa: F811
     assert back['balance'] == '40000.00'
     edited = await routes.update_extra_charge(made['id'], routes.ExtraChargeInput(period='2026-11', charge_type='Migration', invoice_number='EX-7A', amount='45000', due_date=date(2099, 1, 1)), USER, db)
     assert edited['invoice_number'] == 'EX-7A' and edited['balance'] == '35000.00'
+    fixed = await routes.update_payment(made['id'], edited['payments'][0]['id'], routes.PaymentInput(amount='12000', received_on=date(2026, 11, 21), reference='UTR999'), USER, db)
+    assert fixed['received_amount'] == '12000.00' and fixed['balance'] == '33000.00' and fixed['payments'][0]['reference'] == 'UTR999'
+    with pytest.raises(HTTPException):
+        await routes.update_payment(made['id'], fixed['payments'][0]['id'], routes.PaymentInput(amount='45001', received_on=date(2026, 11, 21)), USER, db)
+    with pytest.raises(HTTPException):
+        await routes.update_extra_charge(made['id'], routes.ExtraChargeInput(period='2026-11', charge_type='Migration', amount='11000'), USER, db)
+    with pytest.raises(HTTPException) as err:
+        await routes.update_payment(made['id'], fixed['payments'][0]['id'], routes.PaymentInput(amount='1', received_on=date(2026, 11, 21)), OTHER, db)
+    assert err.value.status_code == 404
+    back = fixed
     listed = (await routes.list_extra_charges(c['id'], USER, db))['items'][0]
     assert listed['payment_status'] == 'Partly paid'
     # Another workspace sees nothing and cannot pay it.

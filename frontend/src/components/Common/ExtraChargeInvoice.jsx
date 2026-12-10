@@ -85,9 +85,15 @@ export default function ExtraChargeInvoice({ chargeId, canEdit, onClose, onChang
   useEffect(() => { let live = true; api.getBillingExtraCharge(chargeId).then(d => live && setX(d)).catch(e => live && setError(errorMessage(e))); return () => { live = false; }; }, [chargeId]);
   const changed = d => { setX(d); onChanged?.(d); };
   const openPay = () => setPay({ amount: x.balance, received_on: today(), mode: 'Bank transfer', reference: '', note: '' });
+  const editPay = p => setPay({ id: p.id, amount: p.amount, received_on: p.received_on, mode: p.mode || 'Bank transfer', reference: p.reference || '', note: p.note || '' });
+  const markPaid = async () => {
+    setBusy('pay');
+    try { changed(await api.addExtraChargePayment(x.id, { amount: x.balance, received_on: today(), mode: 'Bank transfer', reference: '', note: '' })); toast.success('Marked as fully received'); } catch (e) { toast.error(errorMessage(e)); } finally { setBusy(''); }
+  };
   const savePay = async () => {
     setBusy('pay');
-    try { changed(await api.addExtraChargePayment(x.id, pay)); setPay(null); toast.success('Payment recorded'); } catch (e) { toast.error(errorMessage(e)); } finally { setBusy(''); }
+    const { id, ...body } = pay;
+    try { changed(await (id ? api.updateExtraChargePayment(x.id, id, body) : api.addExtraChargePayment(x.id, body))); setPay(null); toast.success(id ? 'Payment updated' : 'Payment recorded'); } catch (e) { toast.error(errorMessage(e)); } finally { setBusy(''); }
   };
   const removePay = async p => {
     if (!window.confirm(`Remove the payment of ${money(p.amount, x.currency)} received ${day(p.received_on)}?`)) return;
@@ -102,11 +108,16 @@ export default function ExtraChargeInvoice({ chargeId, canEdit, onClose, onChang
     footer={x && <div className="flex flex-wrap items-center gap-2">
       <button type="button" className={btn} onClick={() => printInvoice(x)}><Printer className="h-3 w-3" />Print</button>
       {canEdit && !editing && <button type="button" className={btn} onClick={() => setEditing(true)}><Pencil className="h-3 w-3" />Edit</button>}
-      {canEdit && Number(x.balance) > 0 && !pay && <button type="button" className={`${primary} ml-auto`} onClick={openPay}><Plus className="h-4 w-4" />Record payment</button>}
+      {canEdit && Number(x.balance) > 0 && !pay && <span className="ml-auto flex gap-2"><button type="button" className={btn} disabled={!!busy} onClick={markPaid}><CheckCircle2 className="h-3 w-3" />Mark fully received</button><button type="button" className={primary} onClick={openPay}><Plus className="h-4 w-4" />Record payment</button></span>}
     </div>}>
     {error && <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600">{error}</p>}
     {!x && !error && <p className="flex items-center gap-2 text-sm text-slate-400"><Loader2 className="h-4 w-4 animate-spin" />Loading…</p>}
     {x && <div className="space-y-5">
+      <div className="grid grid-cols-3 gap-px overflow-hidden rounded-xl border border-slate-800 bg-slate-800 text-center">
+        <div className="bg-slate-900 p-3"><p className="text-[11px] text-slate-500">Billed</p><p className="font-semibold tabular-nums text-slate-100">{money(x.amount, x.currency)}</p></div>
+        <div className="bg-slate-900 p-3"><p className="text-[11px] text-slate-500">Received</p><p className="font-semibold tabular-nums text-emerald-600">{money(x.received_amount || 0, x.currency)}</p></div>
+        <div className="bg-slate-900 p-3"><p className="text-[11px] text-slate-500">Still due</p><p className={`font-semibold tabular-nums ${Number(x.balance) > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>{money(x.balance, x.currency)}</p><span className={`mt-1 inline-block rounded-full px-2 py-px text-[10px] font-semibold ${PAYMENT_STATE_STYLE[x.payment_state]}`}>{x.payment_status}</span></div>
+      </div>
       {editing ? <EditForm x={x} onCancel={() => setEditing(false)} onSaved={d => { changed(d); setEditing(false); }} /> : <>
         <div className="flex flex-wrap items-start justify-between gap-4 rounded-xl border border-slate-800 bg-slate-950/40 p-4">
           <div className="min-w-0">
@@ -134,15 +145,15 @@ export default function ExtraChargeInvoice({ chargeId, canEdit, onClose, onChang
       </>}
 
       {pay && <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4">
-        <p className="text-sm font-semibold text-slate-100">Record payment received</p>
+        <p className="text-sm font-semibold text-slate-100">{pay.id ? 'Edit payment' : 'Record payment received'}</p>
         <div className="grid gap-3 sm:grid-cols-4">
-          <label className="text-xs font-medium text-slate-300">Amount<input className={field} type="number" step="0.01" max={x.balance} value={pay.amount} onChange={e => setPay(p => ({ ...p, amount: e.target.value }))} /></label>
+          <label className="text-xs font-medium text-slate-300">Amount<input className={field} type="number" step="0.01" value={pay.amount} onChange={e => setPay(p => ({ ...p, amount: e.target.value }))} /></label>
           <label className="text-xs font-medium text-slate-300">Received on<input className={field} type="date" value={pay.received_on} onChange={e => setPay(p => ({ ...p, received_on: e.target.value }))} /></label>
           <label className="text-xs font-medium text-slate-300">Mode<select className={field} value={pay.mode} onChange={e => setPay(p => ({ ...p, mode: e.target.value }))}>{(x.modes || ['Bank transfer']).map(m => <option key={m}>{m}</option>)}</select></label>
           <label className="text-xs font-medium text-slate-300">Reference / UTR<input className={field} value={pay.reference} onChange={e => setPay(p => ({ ...p, reference: e.target.value }))} placeholder="UTR, cheque no." /></label>
           <label className="text-xs font-medium text-slate-300 sm:col-span-4">Note<input className={field} value={pay.note} onChange={e => setPay(p => ({ ...p, note: e.target.value }))} placeholder="e.g. TDS 2% deducted" /></label>
         </div>
-        <div className="flex gap-2"><button type="button" className={primary} disabled={busy === 'pay' || !(Number(pay.amount) > 0) || !pay.received_on} onClick={savePay}>{busy === 'pay' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}Save payment</button><button type="button" className={btn} onClick={() => setPay(null)}><X className="h-3 w-3" />Cancel</button></div>
+        <div className="flex gap-2"><button type="button" className={primary} disabled={busy === 'pay' || !(Number(pay.amount) > 0) || !pay.received_on} onClick={savePay}>{busy === 'pay' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}{pay.id ? 'Update payment' : 'Save payment'}</button><button type="button" className={btn} onClick={() => setPay(null)}><X className="h-3 w-3" />Cancel</button></div>
       </div>}
 
       <div>
@@ -153,7 +164,7 @@ export default function ExtraChargeInvoice({ chargeId, canEdit, onClose, onChang
             <td className="py-2 text-slate-300">{day(p.received_on)}</td><td className="py-2 text-slate-400">{p.mode}</td>
             <td className="py-2 text-slate-400">{p.reference || '—'}{p.note && <span className="block text-[11px] text-slate-500">{p.note}</span>}</td>
             <td className="py-2 text-right tabular-nums text-emerald-600">{money(p.amount, x.currency)}</td>
-            <td className="py-2 text-right">{canEdit && <button type="button" aria-label="Remove payment" className="rounded p-1 text-slate-500 hover:bg-rose-500/10 hover:text-rose-500" disabled={!!busy} onClick={() => removePay(p)}>{busy === p.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}</button>}</td>
+            <td className="whitespace-nowrap py-2 text-right">{canEdit && <button type="button" aria-label="Edit payment" className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-100" disabled={!!busy} onClick={() => editPay(p)}><Pencil className="h-3.5 w-3.5" /></button>}{canEdit && <button type="button" aria-label="Remove payment" className="rounded p-1 text-slate-500 hover:bg-rose-500/10 hover:text-rose-500" disabled={!!busy} onClick={() => removePay(p)}>{busy === p.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}</button>}</td>
           </tr>)}</tbody>
         </table> : <p className="text-sm text-slate-500">No payment received yet.</p>}
       </div>

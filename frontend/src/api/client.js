@@ -925,6 +925,7 @@ async function graphHeader(request, header, adminMessage) {
 }
 const sharePointHeaders = () => graphHeader(poLibraryRequest, 'X-Billing-Graph-Token', PO_LIBRARY_ADMIN_MESSAGE);
 const mailHeaders = () => graphHeader(mailRequest, 'X-Billing-Mail-Token', MAIL_ADMIN_MESSAGE);
+export const getCustomerTimeline = customer => api.get(`/billing/customers/${encodeURIComponent(customer)}/timeline`).then(r => r.data);
 export const getMailInsights = async (customer, months = 18) => api.get(`/billing/customers/${encodeURIComponent(customer)}/mail-insights`, { params: { months }, headers: await mailHeaders(), timeout: 90000 }).then(r => r.data);
 export const attachMailToService = async (serviceId, messageId, kind = 'approval') => api.post(`/billing/services/${encodeURIComponent(serviceId)}/mail-attach`, { message_id: messageId, kind }, { headers: await mailHeaders(), timeout: 90000 }).then(r => r.data);
 // Mail auto-import: POs, BOQs, bills and approvals from Outlook, each kept for review.
@@ -1001,6 +1002,7 @@ export const deleteBillingExtraCharge = id => api.delete(`/billing/extra-charges
 export const getBillingExtraCharge = id => api.get(`/billing/extra-charges/${encodeURIComponent(id)}`).then(r => r.data);
 export const updateBillingExtraCharge = (id, body) => api.put(`/billing/extra-charges/${encodeURIComponent(id)}`, body).then(r => r.data);
 export const addExtraChargePayment = (id, body) => api.post(`/billing/extra-charges/${encodeURIComponent(id)}/payments`, body).then(r => r.data);
+export const updateExtraChargePayment = (id, paymentId, body) => api.put(`/billing/extra-charges/${encodeURIComponent(id)}/payments/${encodeURIComponent(paymentId)}`, body).then(r => r.data);
 export const deleteExtraChargePayment = (id, paymentId) => api.delete(`/billing/extra-charges/${encodeURIComponent(id)}/payments/${encodeURIComponent(paymentId)}`).then(r => r.data);
 export const updateBillingExtraChargeNotes = (id, notes) => api.put(`/billing/extra-charges/${encodeURIComponent(id)}/notes`, { notes }).then(r => r.data);
 export const listBillingCreditNotes = customer => api.get(`/billing/customers/${encodeURIComponent(customer)}/credit-notes`).then(r => r.data);
