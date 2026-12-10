@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from auth.dependencies import get_current_user, require_workspace_admin
 from core.db import get_db
+from services.billing_files import file_response
 from services import billing_blob as blob, billing_ledger as ledger, billing_mail, billing_po, billing_po_source, workspace_config
 from services.billing_links import remove_service_notes, sync_service_notes
 
@@ -234,13 +235,13 @@ async def attach_mail(service_id: str, body: MailAttachInput, user=Depends(requi
 
 
 @router.get('/service-files/{file_id}/download')
-async def download_service_file(file_id: str, user=Depends(get_current_user), db=Depends(get_db)):
+async def download_service_file(file_id: str, user=Depends(get_current_user), db=Depends(get_db), inline: bool = False):
     owner = user['account_id']
     row = await one(db, 'SELECT * FROM billing_service_files WHERE owner_id=? AND id=?', (owner, file_id))
     if not row:
         raise HTTPException(404, 'Document not found.')
     content = await blob.download(owner, row['customer_id'], row['item_id'])
-    return Response(content, media_type='application/octet-stream', headers={'Content-Disposition': f"attachment; filename*=UTF-8''{quote(row['filename'], safe='')}", 'Cache-Control': 'no-store'})
+    return file_response(content, row['filename'], inline)
 
 
 @router.delete('/service-files/{file_id}')

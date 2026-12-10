@@ -11,6 +11,7 @@ import CustomerMail from '../components/Common/CustomerMail';
 import MailInbox from '../components/Common/MailInbox';
 import CustomerCrm from '../components/Common/CustomerCrm';
 import CustomerTimeline from '../components/Common/CustomerTimeline';
+import { FilePreview } from '../components/Common/FilePreview';
 import CustomerQuotes from '../components/Common/CustomerQuotes';
 import toast from 'react-hot-toast';
 import AzureLinks, { CustomerAzureChip } from '../components/Common/AzureLinks';
@@ -54,9 +55,9 @@ function Review({ document, onSaved }) {
     e.preventDefault(); setBusy(true); setError('');
     try { await api.reviewBillingDocument(document.id, form); onSaved(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   }}>
-    <p className="text-sm text-slate-300">Check these amounts against the original bill before saving. Credit notes should use negative amounts.</p>
+    <p className="text-sm text-slate-300">Check the amounts against the bill above, then approve. Credit notes use negative amounts.</p>
     <div className="grid gap-4 sm:grid-cols-2">{[['invoice_number', 'Invoice number', 'text'], ['period', 'Billing month', 'month'], ['currency', 'Currency, e.g. INR', 'text'], ['net_amount', 'Amount before tax', 'number'], ['tax_amount', 'Tax', 'number']].map(([key, label, type]) => <Field key={key} label={label} type={type} required={key !== 'invoice_number'} step={type === 'number' ? '.0001' : undefined} pattern={key === 'currency' ? '[A-Z]{3}' : undefined} value={form[key]} onChange={e => setForm({ ...form, [key]: key === 'currency' ? e.target.value.toUpperCase() : e.target.value })} />)}</div>
-    {error && <BillingNotice error>{error}</BillingNotice>}<button className={primary} disabled={busy}>{busy ? 'Saving…' : 'Confirm amounts'}</button>
+    {error && <BillingNotice error>{error}</BillingNotice>}<button className={primary} disabled={busy}>{busy ? 'Saving…' : 'Approve — amounts are right'}</button>
   </form>;
 }
 
@@ -176,7 +177,7 @@ function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
           <div className="overflow-x-auto"><table className="w-full min-w-[48rem] text-sm">
             <thead className="bg-slate-950/40 text-left text-[11px] font-medium uppercase tracking-wide text-slate-500"><tr>{['Document', 'Type', 'Month', 'Invoice', 'Amount (before tax)', 'Status', ''].map(h => <th key={h} className={`px-3 py-2 font-medium ${h.startsWith('Amount') ? 'text-right' : ''}`}>{h}</th>)}</tr></thead>
             <tbody>{documents.map(doc => <tr key={doc.id} className={`border-b border-slate-800/60 ${doc.status === 'void' ? 'opacity-50' : ''}`}>
-              <td className="max-w-[18rem] px-3 py-2.5"><span className="flex items-center gap-2"><FileText size={15} className="shrink-0 text-[#ea580c]" /><span className="truncate font-medium text-slate-100" title={doc.filename}>{doc.filename}</span></span></td>
+              <td className="max-w-[18rem] px-3 py-2.5"><span className="flex items-center gap-2"><FileText size={15} className="shrink-0 text-[#ea580c]" /><button type="button" onClick={() => setReview(doc.id)} className="truncate text-left font-medium text-slate-100 hover:text-[#c2410c]" title={`Open ${doc.filename}`}>{doc.filename}</button></span></td>
               <td className="whitespace-nowrap px-3 py-2.5 text-slate-300">{TYPES[doc.kind]}</td>
               <td className="whitespace-nowrap px-3 py-2.5 text-slate-300">{billingMonth(doc.period)}</td>
               <td className="whitespace-nowrap px-3 py-2.5 text-slate-400">{doc.invoice_number || '—'}</td>
@@ -203,9 +204,10 @@ function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
           {!settings.connection && <BillingNotice>Document storage needs setup. Open Settings before uploading.</BillingNotice>}
         </form>
       </Modal>}
-      {reviewDoc && <Modal title={reviewDoc.status === 'needs_review' ? 'Check amounts' : 'Edit amounts'} subtitle={`${reviewDoc.filename} · ${TYPES[reviewDoc.kind]}`} icon={FileText} onClose={() => setReview('')}
-        footer={canEdit && reviewDoc.status !== 'void' ? <span className="flex items-center gap-4"><button className="text-xs text-rose-400 hover:underline" disabled={busy} onClick={() => { if (window.confirm('Exclude this bill from totals? The original document is kept.')) run(async () => { await api.excludeBillingDocument(reviewDoc.id); refresh(); }); }}>Exclude this bill from totals</button><DeleteDocButton doc={reviewDoc} busy={busy} run={run} onDone={() => { setReview(''); refresh(); }} /></span> : canEdit ? <DeleteDocButton doc={reviewDoc} busy={busy} run={run} onDone={() => { setReview(''); refresh(); }} /> : null}>
-        <Review document={reviewDoc} onSaved={refresh} />
+      {reviewDoc && <Modal size="2xl" title={reviewDoc.status === 'needs_review' ? 'Check and approve' : reviewDoc.status === 'void' ? 'Rejected bill' : 'Bill'} subtitle={`${reviewDoc.filename} · ${TYPES[reviewDoc.kind]}`} icon={FileText} onClose={() => setReview('')}
+        footer={canEdit && reviewDoc.status !== 'void' ? <span className="flex items-center gap-4"><button className="text-xs text-rose-400 hover:underline" disabled={busy} onClick={() => { if (window.confirm('Exclude this bill from totals? The original document is kept.')) run(async () => { await api.excludeBillingDocument(reviewDoc.id); refresh(); }); }}>Reject (leave out of totals)</button><DeleteDocButton doc={reviewDoc} busy={busy} run={run} onDone={() => { setReview(''); refresh(); }} /></span> : canEdit ? <DeleteDocButton doc={reviewDoc} busy={busy} run={run} onDone={() => { setReview(''); refresh(); }} /> : null}>
+        {reviewDoc.storage_provider === 'azure_blob' && <div className="mb-4"><FilePreview name={reviewDoc.filename} fileKey={reviewDoc.id} height="50vh" load={inline => api.downloadBillingDocument(reviewDoc.id, inline)} /></div>}
+        {canEdit && reviewDoc.status !== 'void' ? <Review document={reviewDoc} onSaved={refresh} /> : <p className="text-xs text-slate-500">{reviewDoc.status === 'void' ? 'This bill was rejected and is left out of totals.' : ''}</p>}
         {reviewDoc.extraction_message && <p className="mt-4 rounded-lg bg-slate-800/40 px-3 py-2 text-xs leading-5 text-slate-400">{reviewDoc.extraction_message}</p>}
       </Modal>}
     </>}

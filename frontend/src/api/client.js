@@ -925,6 +925,10 @@ async function graphHeader(request, header, adminMessage) {
 }
 const sharePointHeaders = () => graphHeader(poLibraryRequest, 'X-Billing-Graph-Token', PO_LIBRARY_ADMIN_MESSAGE);
 const mailHeaders = () => graphHeader(mailRequest, 'X-Billing-Mail-Token', MAIL_ADMIN_MESSAGE);
+export const listActionNotes = customer => api.get(`/billing/customers/${encodeURIComponent(customer)}/action-notes`).then(r => r.data);
+export const addActionNote = (customer, text) => api.post(`/billing/customers/${encodeURIComponent(customer)}/action-notes`, { text }).then(r => r.data);
+export const setActionNoteStatus = (id, status) => api.put(`/billing/action-notes/${encodeURIComponent(id)}`, { status }).then(r => r.data);
+export const deleteActionNote = id => api.delete(`/billing/action-notes/${encodeURIComponent(id)}`).then(r => r.data);
 export const getCustomerTimeline = customer => api.get(`/billing/customers/${encodeURIComponent(customer)}/timeline`).then(r => r.data);
 export const getMailInsights = async (customer, months = 18) => api.get(`/billing/customers/${encodeURIComponent(customer)}/mail-insights`, { params: { months }, headers: await mailHeaders(), timeout: 90000 }).then(r => r.data);
 export const attachMailToService = async (serviceId, messageId, kind = 'approval') => api.post(`/billing/services/${encodeURIComponent(serviceId)}/mail-attach`, { message_id: messageId, kind }, { headers: await mailHeaders(), timeout: 90000 }).then(r => r.data);
@@ -976,7 +980,8 @@ export const replyCrmTicket = (customerId, ticketId, body) => api.post(`${crmTic
 export const noteCrmTicket = (customerId, ticketId, body, isPrivate = true) => api.post(`${crmTicketPath(customerId, ticketId)}/note`, { body, private: isPrivate }, { timeout: 60000 }).then(r => r.data);
 export const updateCrmTicket = (customerId, ticketId, changes) => api.patch(crmTicketPath(customerId, ticketId), changes).then(r => r.data);
 export const createCrmTicket = (customerId, ticket) => api.post(crmTicketPath(customerId), ticket, { timeout: 60000 }).then(r => r.data);
-export const downloadMailItemFile = (id, index) => api.get(`/billing/mail-import/${encodeURIComponent(id)}/files/${index}`, { responseType: 'blob', timeout: 120000 }).then(r => r.data);
+export const downloadMailItemFile = (id, index, inline = false) => api.get(`/billing/mail-import/${encodeURIComponent(id)}/files/${index}`, { params: inline ? { inline: 1 } : {}, responseType: 'blob', timeout: 120000 }).then(r => r.data);
+export const removeMailItem = id => api.post(`/billing/mail-import/${encodeURIComponent(id)}/remove`).then(r => r.data);
 export const getConnections = () => api.get('/billing/connections').then(r => r.data);
 export const saveConnection = (section, body) => api.put(`/billing/connections/${encodeURIComponent(section)}`, body, { timeout: 60000 }).then(r => r.data);
 export const removeConnection = section => api.delete(`/billing/connections/${encodeURIComponent(section)}`).then(r => r.data);
@@ -1026,7 +1031,7 @@ export const excludeBillingDocument = id => api.post(`/billing/documents/${encod
 export const exportBillingWorkbook = id => api.get(`/billing/customers/${encodeURIComponent(id)}/export`, { responseType: 'blob' }).then(r => r.data);
 export const exportBillingCloud = async (id, provider) => api.post(`/billing/customers/${encodeURIComponent(id)}/export-cloud`, {}, { headers: provider === 'azure_blob' ? {} : await billingFileHeaders(), timeout: 120000 }).then(r => r.data);
 export const checkBillingStorage = () => api.post('/billing/storage/check').then(r => r.data);
-export const downloadBillingDocument = id => api.get(`/billing/documents/${encodeURIComponent(id)}/download`, { responseType: 'blob' }).then(r => r.data);
+export const downloadBillingDocument = (id, inline = false) => api.get(`/billing/documents/${encodeURIComponent(id)}/download`, { params: inline ? { inline: 1 } : {}, responseType: 'blob' }).then(r => r.data);
 
 export const fetchBillingCategory = (body) =>
   api.post('/costs/billing-category', body).then(r => r.data);
@@ -1357,7 +1362,7 @@ export const createQuote = (customer, body) => api.post(`/billing/customers/${en
 export const updateQuote = (id, body) => api.put(`/billing/quotes/${encodeURIComponent(id)}`, body).then(r => r.data);
 export const deleteQuote = id => api.delete(`/billing/quotes/${encodeURIComponent(id)}`).then(r => r.data);
 export const uploadQuoteFile = (id, file) => { const form = new FormData(); form.append('file', file); return api.post(`/billing/quotes/${encodeURIComponent(id)}/file`, form, { timeout: 120000 }).then(r => r.data); };
-export const downloadQuoteFile = id => api.get(`/billing/quotes/${encodeURIComponent(id)}/file`, { responseType: 'blob' }).then(r => r.data);
+export const downloadQuoteFile = (id, inline = false) => api.get(`/billing/quotes/${encodeURIComponent(id)}/file`, { params: inline ? { inline: 1 } : {}, responseType: 'blob' }).then(r => r.data);
 export const convertQuote = (id, body) => api.post(`/billing/quotes/${encodeURIComponent(id)}/convert`, body).then(r => r.data);
 export const listBillingServices = customer => api.get(`/billing/customers/${encodeURIComponent(customer)}/services`).then(r => r.data);
 export const createBillingService = (customer, body) => api.post(`/billing/customers/${encodeURIComponent(customer)}/services`, body).then(r => r.data);
@@ -1365,7 +1370,7 @@ export const updateBillingService = (id, body) => api.put(`/billing/services/${e
 export const deleteBillingService = id => api.delete(`/billing/services/${encodeURIComponent(id)}`).then(r => r.data);
 export const uploadBillingServiceFile = (id, kind, file) => { const form = new FormData(); form.append('kind', kind); form.append('file', file); return api.post(`/billing/services/${encodeURIComponent(id)}/files`, form).then(r => r.data); };
 export const extractBillingPo = (customer, file) => { const form = new FormData(); form.append('file', file); return api.post(`/billing/customers/${encodeURIComponent(customer)}/po-extract`, form).then(r => r.data); };
-export const downloadBillingServiceFile = id => api.get(`/billing/service-files/${encodeURIComponent(id)}/download`, { responseType: 'blob' }).then(r => r.data);
+export const downloadBillingServiceFile = (id, inline = false) => api.get(`/billing/service-files/${encodeURIComponent(id)}/download`, { params: inline ? { inline: 1 } : {}, responseType: 'blob' }).then(r => r.data);
 export const deleteBillingServiceFile = id => api.delete(`/billing/service-files/${encodeURIComponent(id)}`).then(r => r.data);
 export const addBillingServiceNote = (id, body) => api.post(`/billing/services/${encodeURIComponent(id)}/notes`, { body }).then(r => r.data);
 export const deleteBillingServiceNote = id => api.delete(`/billing/service-notes/${encodeURIComponent(id)}`).then(r => r.data);

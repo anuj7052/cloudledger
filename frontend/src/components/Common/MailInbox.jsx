@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { Building2, CheckCheck, CheckCircle2, ChevronDown, Download, ExternalLink, Link2, Unlink, FileCheck2, FileSpreadsheet, FileText, Inbox, Paperclip, ScanText, Loader2, Mail, Receipt, RefreshCw, Undo2, UserPlus, X } from 'lucide-react';
+import { Building2, CheckCheck, CheckCircle2, ChevronDown, Download, ExternalLink, Link2, Unlink, FileCheck2, FileSpreadsheet, FileText, Inbox, Paperclip, ScanText, Loader2, Mail, Receipt, RefreshCw, Trash2, Undo2, UserPlus, X, Eye } from 'lucide-react';
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
 import { downloadBlob } from '../../utils/csv';
+import FilePreviewDialog from './FilePreview';
 
 /*
  * What the mail importer did on its own: POs, BOQs, bills and approvals read
@@ -20,8 +21,8 @@ const KIND = {
   quote: [FileText, 'text-indigo-600 bg-indigo-500/10', 'Quotation'],
   document: [Paperclip, 'text-slate-300 bg-slate-800', 'Document'],
 };
-const TABS = [['company', 'By company'], ['review', 'To review'], ['unmatched', 'Customer not found'], ['approved', 'Approved'], ['saved', 'Documents'], ['undone', 'Undone']];
-const STATUS_TEXT = { review: ['To check', 'text-amber-600'], approved: ['Filed', 'text-emerald-600'], saved: ['Saved', 'text-emerald-600'], unmatched: ['Customer not found', 'text-rose-500'] };
+const TABS = [['company', 'By company'], ['review', 'To review'], ['unmatched', 'Customer not found'], ['approved', 'Approved'], ['saved', 'Documents'], ['undone', 'Rejected']];
+const STATUS_TEXT = { review: ['To check', 'text-amber-600'], approved: ['Filed', 'text-emerald-600'], saved: ['Saved', 'text-emerald-600'], unmatched: ['Customer not found', 'text-rose-500'], undone: ['Rejected', 'text-slate-500'], ignored: ['Ignored', 'text-slate-500'] };
 
 /* Imported items grouped by company, then by mail, each with its files. */
 function byCompany(items) {
@@ -76,6 +77,7 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
   const [data, setData] = useState(null);
   const [tab, setTab] = useState('company');
   const [busy, setBusy] = useState('');
+  const [preview, setPreview] = useState(null);
   const [open, setOpen] = useState(!collapsible);
   const [error, setError] = useState('');
 
@@ -120,7 +122,18 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
 
   const items = (data?.items || []).filter(i => (tab === 'undone' ? ['undone', 'ignored'].includes(i.status) : i.status === tab));
   const companies = tab === 'company' ? byCompany(data?.items || []) : [];
-  const fileButtons = item => (item.fields?.stored || []).map((f, i) => <button key={f.path} type="button" className={btn} title={`Saved copy in billing storage (${f.stored === 'app_disk' ? 'app disk, moves to Blob automatically' : 'Blob'})`} onClick={() => api.downloadMailItemFile(item.id, i).then(b => downloadBlob(b, f.name)).catch(e => toast.error(errorMessage(e)))}><Download className="h-3 w-3" />{f.name === 'message.eml' ? 'Saved mail' : 'File'}</button>);
+  const mainFile = item => (item.fields?.stored || []).findIndex(f => f.name !== 'message.eml');
+  const fileButtons = item => (item.fields?.stored || []).map((f, i) => f.name !== 'message.eml' ? <button key={f.path} type="button" className={btn} title={`Preview ${f.name}`} onClick={() => setPreview({ item, index: i })}><Eye className="h-3 w-3" />Preview</button> : <button key={f.path} type="button" className={btn} title={`Saved copy in billing storage (${f.stored === 'app_disk' ? 'app disk, moves to Blob automatically' : 'Blob'})`} onClick={() => api.downloadMailItemFile(item.id, i).then(b => downloadBlob(b, f.name)).catch(e => toast.error(errorMessage(e)))}><Download className="h-3 w-3" />{f.name === 'message.eml' ? 'Saved mail' : 'File'}</button>);
+  const reject = (item, after) => window.confirm(item.status === 'approved' ? 'Undo this approved item? The bill / PO / quotation it created is taken out again. Your own edits to existing records stay.' : 'Reject this item? Nothing is saved from it: the bill, PO or quotation it created is removed. The mail stays in Outlook.')
+    && act(item.id, async () => { await api.undoMailItem(item.id); after?.(); }, item.status === 'approved' ? 'Undone' : 'Rejected: not saved');
+  const removeItem = (item, after) => window.confirm(`Remove ${item.filename || 'this item'}? It is not needed: the saved file and anything created from it are deleted, and it leaves this list. The mail stays in Outlook.`)
+    && act(item.id, async () => { await api.removeMailItem(item.id); after?.(); }, 'Removed');
+  const approve = (item, after) => act(item.id, async () => { await api.approveMailItem(item.id); after?.(); }, item.kind === 'invoice' ? 'Approved: saved under Bills' : 'Approved');
+  const actionButtons = (item, after) => canEdit && <>
+    {item.status === 'review' && <button type="button" className={primary} disabled={!!busy} onClick={() => approve(item, after)}>{busy === item.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}Approve</button>}
+    {['review', 'approved'].includes(item.status) && <button type="button" className={btn} disabled={!!busy} onClick={() => reject(item, after)}><Undo2 className="h-3 w-3" />{item.status === 'review' ? 'Reject' : 'Undo'}</button>}
+    {!['removed'].includes(item.status) && <button type="button" className={`${btn} hover:!border-rose-400 hover:!text-rose-500`} disabled={!!busy} onClick={() => removeItem(item, after)} title="Not needed: delete the saved file and take it out of this list"><Trash2 className="h-3 w-3" />Remove</button>}
+  </>;
   const setAuto = on => act('auto', () => api.setMailAutoApprove(on), on ? 'Sure matches are now filed automatically' : 'Everything now waits for your review');
   const counts = data?.counts || {};
   const waiting = (counts.review || 0) + (counts.unmatched || 0);
@@ -174,11 +187,11 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
               const link = recordLink(item);
               return <li key={item.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
                 <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${cls}`}><Icon className="h-3 w-3" />{label}</span>
-                <span className="min-w-0 flex-1"><span className="block truncate text-xs text-slate-200">{item.filename || item.title}</span><span className="block truncate text-[11px] text-slate-500">{item.detail}</span></span>
+                <button type="button" disabled={mainFile(item) < 0} onClick={() => setPreview({ item, index: mainFile(item) })} className="min-w-0 flex-1 text-left enabled:hover:text-[#c2410c]"><span className="block truncate text-xs text-slate-200">{item.filename || item.title}</span><span className="block truncate text-[11px] text-slate-500">{item.detail}</span></button>
                 <span className={`text-[11px] font-medium ${stCls}`}>{st}</span>
                 {fileButtons(item)}
                 {link && <Link className={btn} to={link}>Open</Link>}
-                {canEdit && item.status === 'review' && <button type="button" className={primary} disabled={!!busy} onClick={() => act(item.id, () => api.approveMailItem(item.id), 'Approved')}><CheckCircle2 className="h-3 w-3" />Approve</button>}
+                {actionButtons(item)}
                 {canEdit && item.status === 'unmatched' && <Assign item={item} customers={customers} onDone={() => { load(); onChanged?.(); }} />}
               </li>;
             })}</ul>
@@ -195,7 +208,7 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
           return <li key={item.id} className="flex flex-wrap items-start gap-3 px-4 py-3">
             <span className={`mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${cls}`}><Icon className="h-3 w-3" />{label}</span>
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-slate-100">{item.title}</p>
+              <button type="button" disabled={mainFile(item) < 0} onClick={() => setPreview({ item, index: mainFile(item) })} className="text-left text-sm font-medium text-slate-100 enabled:hover:text-[#c2410c]">{item.title}</button>
               <p className="mt-0.5 text-xs leading-5 text-slate-400">{item.detail}</p>
               <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500">
                 <span>{day(item.mail_date)}</span><span>·</span><span className="truncate">{item.mail_from}</span><span>·</span><span className="max-w-[22rem] truncate">“{item.mail_subject}”</span>
@@ -209,8 +222,7 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
               {item.web_link && <a className={btn} href={item.web_link} target="_blank" rel="noreferrer noopener" title="Open the mail in Outlook"><ExternalLink className="h-3 w-3" />Mail</a>}
               {link && item.status !== 'undone' && <Link className={btn} to={link} title="Open the record to check or correct it">Open &amp; edit</Link>}
               {canEdit && item.kind === 'invoice' && item.fields?.entry_id && ['review', 'approved'].includes(item.status) && <button type="button" className={btn} disabled={!!busy} onClick={() => rereadOne(item)} title="Read this bill's amount again from the saved file">{busy === item.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <ScanText className="h-3 w-3" />}Read amount again</button>}
-              {canEdit && item.status === 'review' && <button type="button" className={primary} disabled={!!busy} onClick={() => act(item.id, () => api.approveMailItem(item.id), 'Approved')}>{busy === item.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}Approve</button>}
-              {canEdit && ['review', 'approved'].includes(item.status) && <button type="button" className={btn} disabled={!!busy} onClick={() => window.confirm('Undo this import? What it created (PO, bill, files, new customer) is removed; your own edits to existing records stay.') && act(item.id, () => api.undoMailItem(item.id), 'Import undone')}><Undo2 className="h-3 w-3" />Undo</button>}
+              {actionButtons(item)}
               {canEdit && item.status === 'unmatched' && <><Assign item={item} customers={customers} onDone={() => { load(); onChanged?.(); }} /><button type="button" className={btn} disabled={!!busy} onClick={() => act(item.id, () => api.ignoreMailItem(item.id), 'Ignored')}><X className="h-3 w-3" />Ignore</button></>}
               {canEdit && item.status === 'ignored' && <Assign item={item} customers={customers} onDone={() => { load(); onChanged?.(); }} />}
             </div>
@@ -218,5 +230,23 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
         })}
       </ul>}
     </>}
+    {preview && (() => {
+      const item = (data?.items || []).find(i => i.id === preview.item.id) || preview.item;
+      const file = (item.fields?.stored || [])[preview.index] || {};
+      const [st] = STATUS_TEXT[item.status] || [item.status];
+      const link = recordLink(item);
+      const close = () => setPreview(null);
+      return <FilePreviewDialog name={file.name || item.filename} fileKey={`${item.id}:${preview.index}`} busy={!!busy} onClose={close}
+        subtitle={`${(KIND[item.kind] || KIND.document)[2]} · ${item.customer_name || 'No customer yet'} · ${st}`}
+        load={inline => api.downloadMailItemFile(item.id, preview.index, inline)}
+        actions={<>{link && <Link className={btn} to={link} onClick={close}>Open &amp; edit</Link>}{actionButtons(item, close)}</>}>
+        <div className="mb-3 rounded-lg bg-slate-950/40 px-3 py-2 text-xs text-slate-400">
+          <p className="font-medium text-slate-200">{item.title}</p>
+          <p className="mt-0.5">{item.detail}</p>
+          <p className="mt-1 text-[11px] text-slate-500">From {item.mail_from} · {day(item.mail_date)} · “{item.mail_subject}”</p>
+          {item.kind === 'invoice' && item.status === 'review' && <p className="mt-1.5 text-[11px] text-sky-600">Approve to save it under Bills (checked). Reject and nothing is saved.</p>}
+        </div>
+      </FilePreviewDialog>;
+    })()}
   </section>;
 }

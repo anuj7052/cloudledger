@@ -610,6 +610,22 @@ async def process_approval(db, owner, graph, message, internal, state):
     return None
 
 
+async def mail_requests(db, owner, message, internal, state):
+    """A customer asking for a change ("please upgrade the VM") becomes a note on that customer."""
+    from services.billing_actions import find, save
+    sender = (((message.get('from') or {}).get('emailAddress') or {}).get('address') or '').lower()
+    if not sender or (internal and domain_of(sender) == internal):
+        return 0
+    found = find(f"{message.get('subject') or ''}\n{message.get('bodyPreview') or ''}")
+    if not found:
+        return 0
+    customer, how = match_customer(state['customers'], state['services'], message, '', internal)
+    if customer is None or not how.startswith(SURE_MATCH):
+        return 0
+    who = ((message.get('from') or {}).get('emailAddress') or {}).get('name') or sender
+    return await save(db, owner, customer['id'], 'mail', message['id'], found, f"Mail · {message.get('subject') or '(no subject)'}", message.get('webLink') or '', who, message.get('receivedDateTime') or '')
+
+
 async def run(db, owner, graph, days=60, mailbox=''):
     """Import new mail since the last run (first run: the last `days` days)."""
     started = time.monotonic()
@@ -649,6 +665,7 @@ async def run(db, owner, graph, days=60, mailbox=''):
     for message in await graph.messages(since, attachments_only=False):
         if time.monotonic() - started > RUN_SECONDS:
             break
+        counts['requests'] = counts.get('requests', 0) + await mail_requests(db, owner, message, internal, state)
         if not is_approval(message) or await seen(db, owner, message['id'], ''):
             continue
         try:
@@ -722,7 +739,8 @@ async def undo(db, owner, item):
             await db.execute('DELETE FROM billing_ledger WHERE owner_id=? AND id=?', (owner, key))
             removed.append(kind)
         elif kind == 'document':
-            await db.execute("DELETE FROM billing_documents WHERE owner_id=? AND id=? AND status='needs_review'", (owner, key))
+            # Rejecting a mailed bill takes it out of Bills & uploads, also after it was approved.
+            await db.execute("DELETE FROM billing_documents WHERE owner_id=? AND id=? AND (status='needs_review' OR uploaded_by=?)", (owner, key, ACTOR))
             removed.append(kind)
         elif kind == 'workload':
             if not await ledger.one(db, 'SELECT id FROM billing_ledger WHERE owner_id=? AND workload_id=? UNION SELECT id FROM billing_services WHERE owner_id=? AND workload_id=?', (owner, key, owner, key)):

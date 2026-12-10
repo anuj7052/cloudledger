@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { CalendarCheck, ChevronDown, ChevronRight, CloudDownload, Download, ExternalLink, Eye, FileText, Folder, Layers, Loader2, MessageSquare, Paperclip, Pencil, Plus, ScanText, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import Modal from './Modal';
+import FilePreviewDialog from './FilePreview';
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
 
@@ -166,23 +167,14 @@ function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted, 
   const [fromSp, setFromSp] = useState(false);
   const [kind, setKind] = useState('po');
   const [note, setNote] = useState('');
+  const [previewFile, setPreviewFile] = useState(null);
   const [busy, setBusy] = useState(false);
   const fileRef = useRef(null);
   const [status, statusClass] = STATUS[service.status] || STATUS.active;
   const act = async (fn, ok) => { setBusy(true); try { await fn(); if (ok) toast.success(ok); await onChanged(); } catch (e) { toast.error(errorMessage(e)); } finally { setBusy(false); } };
   const upload = files => act(async () => { for (const f of files) await api.uploadBillingServiceFile(service.id, kind, f); if (fileRef.current) fileRef.current.value = ''; }, files.length > 1 ? `${files.length} documents uploaded` : 'Document uploaded');
-  const MIME = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', txt: 'text/plain', csv: 'text/plain' };
-  const viewable = f => !!MIME[f.filename.split('.').pop().toLowerCase()];
-  const view = async f => {
-    const tab = window.open('', '_blank');
-    try {
-      const raw = await api.downloadBillingServiceFile(f.id);
-      const blob = new Blob([raw], { type: MIME[f.filename.split('.').pop().toLowerCase()] });
-      const url = URL.createObjectURL(blob);
-      if (tab) tab.location.href = url; else window.open(url, '_blank');
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-    } catch (e) { tab?.close(); toast.error(errorMessage(e)); }
-  };
+  const viewable = () => true;
+  const view = f => setPreviewFile(f);
   const download = async f => { try { const blob = await api.downloadBillingServiceFile(f.id); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = f.filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); } catch (e) { toast.error(errorMessage(e)); } };
   const missing = [!service.po_number && 'PO', !service.files.some(f => f.kind === 'po') && 'PO document'].filter(Boolean);
   return (
@@ -211,6 +203,7 @@ function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted, 
           {!service.notes.length ? <p className="mt-2 text-xs text-slate-500">No notes yet.</p> : <ol className="mt-2 space-y-2">{service.notes.map(n => <li key={n.id} className="rounded-lg border-l-2 border-[#ea580c] bg-slate-800/40 px-3 py-2"><p className="whitespace-pre-wrap text-sm text-slate-200">{n.body}</p><p className="mt-1 flex items-center justify-between text-[11px] text-slate-500"><span>{n.author} · {when(n.created_at)}</span>{canEdit && <button type="button" aria-label="Delete note" onClick={() => window.confirm('Delete this note?') && act(() => api.deleteBillingServiceNote(n.id))} className="hover:text-red-400"><Trash2 size={12} /></button>}</p></li>)}</ol>}
         </section>
       </div>
+      {previewFile && <FilePreviewDialog name={previewFile.filename} fileKey={previewFile.id} subtitle={service.name} load={inline => api.downloadBillingServiceFile(previewFile.id, inline)} onClose={() => setPreviewFile(null)} />}
     </article>
   );
 }

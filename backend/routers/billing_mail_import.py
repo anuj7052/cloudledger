@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from auth.dependencies import get_current_user, require_workspace_admin
 from core.config import settings
 from core.db import get_db
+from services.billing_files import file_response
 from services import billing_blob as blob, billing_ledger as ledger, billing_mail_import as importer, workspace_config
 
 router = APIRouter(prefix='/api/billing', tags=['Azure Billing mail import'])
@@ -51,7 +52,7 @@ async def list_items(status: str = '', customer_id: str = '', user=Depends(get_c
         sql += ' AND i.status=?'
         args.append(status)
     else:
-        sql += " AND i.status<>'skipped'"
+        sql += " AND i.status NOT IN ('skipped','removed')"
     if customer_id:
         sql += ' AND i.customer_id=?'
         args.append(customer_id)
@@ -147,8 +148,10 @@ async def run_import(body: RunInput | None = None, user=Depends(require_workspac
 
 
 @router.get('/mail-import/{item_id}/files/{index}')
-async def item_file(item_id: str, index: int, user=Depends(get_current_user), db=Depends(get_db)):
-    """The archived original mail (.eml) or attachment of an imported item."""
+async def item_file(item_id: str, index: int, user=Depends(get_current_user), db=Depends(get_db), inline: bool = False):
+    """The archived original mail (.eml) or attachment of an imported item.
+    inline=1 serves PDFs and images with their real type for the preview; any
+    other type is still sent as a download, so nothing can run in the page."""
     owner = user['account_id']
     item = shaped(await item_for(db, owner, item_id))
     files = item['fields'].get('stored') or []
@@ -157,8 +160,7 @@ async def item_file(item_id: str, index: int, user=Depends(get_current_user), db
     path = files[index]['path']
     folder = path.split('/')[1].removeprefix('customer-') if path.count('/') >= 2 else ''
     content = await blob.download(owner, folder, path)
-    return Response(content, media_type='message/rfc822' if path.endswith('.eml') else 'application/octet-stream',
-                    headers={'Content-Disposition': f"attachment; filename*=UTF-8''{_quote(files[index]['name'], safe='')}", 'Cache-Control': 'no-store'})
+    return file_response(content, files[index]['name'], inline)
 
 
 class AutoInput(BaseModel):
@@ -222,10 +224,48 @@ async def approve(item_id: str, user=Depends(require_workspace_admin), db=Depend
     entry = json.loads(item['fields'] or '{}').get('entry_id')
     if entry:
         await db.execute("UPDATE billing_ledger SET status='recorded',updated_by=?,updated_at=CURRENT_TIMESTAMP,revision=revision+1 WHERE owner_id=? AND id=? AND status='needs_review'", (user['user_id'], owner, entry))
+    await confirm_bill_documents(db, owner, user, item)
     await db.execute("UPDATE billing_mail_items SET status='approved',reviewed_by=?,reviewed_at=? WHERE owner_id=? AND id=?", (user.get('email') or user['user_id'], datetime.now(timezone.utc).isoformat(timespec='seconds'), owner, item_id))
     await ledger.audit(db, owner, user['user_id'], 'mail_item', item_id, 'approve', {'status': 'review'}, {'status': 'approved'})
     await db.commit()
     return shaped(await item_for(db, owner, item_id))
+
+
+async def confirm_bill_documents(db, owner, user, item):
+    """Approving a mailed bill puts it under Bills & uploads as checked, when it has
+    an amount and its invoice number is not already confirmed for that customer."""
+    for c in json.loads(item.get('created') or '[]'):
+        if c.get('type') != 'document':
+            continue
+        doc = await ledger.one(db, "SELECT * FROM billing_documents WHERE owner_id=? AND id=? AND status='needs_review'", (owner, c['id']))
+        if not doc or doc.get('net_amount') in (None, ''):
+            continue
+        if doc['invoice_number'] and await ledger.one(db, "SELECT id FROM billing_documents WHERE owner_id=? AND customer_id=? AND kind=? AND invoice_number=? AND status='confirmed' AND id<>?",
+                                                       (owner, doc['customer_id'], doc['kind'], doc['invoice_number'], doc['id'])):
+            continue
+        await db.execute("UPDATE billing_documents SET status='confirmed',tax_amount=COALESCE(tax_amount,'0'),reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP WHERE owner_id=? AND id=?", (user['user_id'], owner, doc['id']))
+
+
+@router.post('/mail-import/{item_id}/remove')
+async def remove(item_id: str, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    """Not needed: take back what the item created (bill, PO, quote...), delete the
+    saved attachment and hide the item. The original mail itself is kept."""
+    owner = user['account_id']
+    item = await item_for(db, owner, item_id)
+    removed = await importer.undo(db, owner, item) if item['status'] in ('review', 'approved') else []
+    for f in json.loads(item['fields'] or '{}').get('stored') or []:
+        if f.get('name') == 'message.eml' or not f.get('path'):
+            continue
+        folder = f['path'].split('/')[1].removeprefix('customer-') if f['path'].count('/') >= 2 else ''
+        try:
+            await blob.delete(owner, folder, f['path'])
+        except HTTPException as exc:
+            if exc.status_code not in (404, 409):
+                raise
+    await db.execute("UPDATE billing_mail_items SET status='removed',created='[]',reviewed_by=?,reviewed_at=? WHERE owner_id=? AND id=?", (user.get('email') or user['user_id'], datetime.now(timezone.utc).isoformat(timespec='seconds'), owner, item_id))
+    await ledger.audit(db, owner, user['user_id'], 'mail_item', item_id, 'remove', {'status': item['status'], 'filename': item['filename']}, {'status': 'removed', 'removed': removed})
+    await db.commit()
+    return {'removed': removed}
 
 
 @router.post('/mail-import/approve-all')

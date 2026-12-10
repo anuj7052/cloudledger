@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from auth.dependencies import get_current_user, require_workspace_admin
 from core.config import settings
 from core.db import get_db
+from services.billing_files import file_response
 from services import billing_invoices as invoices, billing_sharepoint as sp, workspace_config
 from services import billing_blob as blob
 from services import billing_ledger as ledger
@@ -219,14 +220,14 @@ async def upload_document(customer_id: str, kind: Literal["customer", "distribut
 
 
 @router.get("/documents/{document_id}/download")
-async def download_document(document_id: str, user=Depends(get_current_user), db=Depends(get_db)):
+async def download_document(document_id: str, user=Depends(get_current_user), db=Depends(get_db), inline: bool = False):
     row = await one(db, "SELECT * FROM billing_documents WHERE id=? AND owner_id=?", (document_id, user["account_id"]))
     if not row:
         raise HTTPException(404, "Bill not found.")
     if row["drive_id"] != "azure-blob":
         raise HTTPException(409, "This original is in SharePoint. Use its original document link.")
     content = await blob.download(user["account_id"], row["customer_id"], row["item_id"])
-    return Response(content, media_type="application/octet-stream", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(row['filename'], safe='')}", "Cache-Control": "no-store"})
+    return file_response(content, row['filename'], inline)
 
 
 @router.put("/documents/{document_id}/review")

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
-import { ArrowRightLeft, Download, FileText, Loader2, Paperclip, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowRightLeft, CheckCircle2, Download, Eye, FileText, Undo2, Loader2, Paperclip, Pencil, Plus, Trash2 } from 'lucide-react';
 import Modal from './Modal';
+import FilePreviewDialog from './FilePreview';
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
-import { downloadBlob } from '../../utils/csv';
 
 /*
  * Quotations for one customer: what was offered, when, valid until, amount and
@@ -77,6 +77,9 @@ export default function CustomerQuotes({ customer, canEdit }) {
   const [error, setError] = useState('');
   const [editing, setEditing] = useState(null);
   const [converting, setConverting] = useState(null);
+  const [previewQuote, setPreviewQuote] = useState(null);
+  const setStatus = (q, status) => api.updateQuote(q.id, { number: q.number || '', quote_date: q.quote_date || null, valid_until: q.valid_until || null, title: q.title, amount: q.amount ?? null, currency: q.currency || 'INR', amount_basis: q.amount_basis || 'net', status, notes: q.notes || '' })
+    .then(() => { toast.success(status === 'accepted' ? 'Quotation accepted — use Make PO when the PO comes' : 'Quotation rejected'); setPreviewQuote(null); load(); }).catch(e => toast.error(errorMessage(e)));
   const load = useCallback(() => api.listQuotes(customer.id).then(d => { setError(''); setData(d); }).catch(e => setError(errorMessage(e))), [customer.id]);
   useEffect(() => { load(); }, [load]);
   const remove = async q => {
@@ -105,7 +108,7 @@ export default function CustomerQuotes({ customer, canEdit }) {
           <td className="whitespace-nowrap px-2 py-2.5 text-right tabular-nums text-slate-100">{money(q.amount, q.currency)}</td>
           <td className="px-2 py-2.5"><span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${STYLE[q.status]}`}>{LABEL[q.status]}</span></td>
           <td className="whitespace-nowrap px-4 py-2.5 text-right"><span className="inline-flex gap-1">
-            {q.has_file && <button type="button" className={btn} title={q.file_name} onClick={() => api.downloadQuoteFile(q.id).then(b => downloadBlob(b, q.file_name || 'quotation')).catch(e => toast.error(errorMessage(e)))}><Download className="h-3 w-3" />File</button>}
+            {q.has_file && <button type="button" className={btn} title={q.file_name} onClick={() => setPreviewQuote(q)}><Eye className="h-3 w-3" />Preview</button>}
             {canEdit && !q.service_id && !['rejected'].includes(q.status) && <button type="button" className={btn} onClick={() => setConverting(q)}><ArrowRightLeft className="h-3 w-3" />Make PO</button>}
             {canEdit && <button type="button" aria-label="Edit" className={btn} onClick={() => setEditing(q)}><Pencil className="h-3 w-3" /></button>}
             {canEdit && <button type="button" aria-label="Delete" className={btn} onClick={() => remove(q)}><Trash2 className="h-3 w-3" /></button>}
@@ -115,6 +118,12 @@ export default function CustomerQuotes({ customer, canEdit }) {
       </table></div>}
     </div>
     {editing && <QuoteForm customerId={customer.id} quote={editing.id ? editing : null} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+    {previewQuote && <FilePreviewDialog name={previewQuote.file_name || 'quotation'} fileKey={previewQuote.id} subtitle={`${previewQuote.number || 'Quotation'} · ${previewQuote.title} · ${LABEL[previewQuote.status]}`}
+      load={inline => api.downloadQuoteFile(previewQuote.id, inline)} onClose={() => setPreviewQuote(null)}
+      actions={canEdit && ['draft', 'sent', 'received', 'expired'].includes(previewQuote.status) && <>
+        <button type="button" className={btn} onClick={() => setStatus(previewQuote, 'rejected')}><Undo2 className="h-3 w-3" />Reject</button>
+        <button type="button" className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#ea580c] px-3 text-xs font-semibold text-white hover:bg-[#c2410c]" onClick={() => setStatus(previewQuote, 'accepted')}><CheckCircle2 className="h-3 w-3" />Accept</button>
+      </>} />}
     {converting && <ConvertForm quote={converting} customerId={customer.id} onClose={() => setConverting(null)} onDone={() => { setConverting(null); load(); }} />}
   </section>;
 }

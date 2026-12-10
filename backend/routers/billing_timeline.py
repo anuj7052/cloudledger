@@ -6,6 +6,8 @@ conversations are added by the browser from /mail-insights, which reads only the
 signed-in person's mailbox.
 """
 
+import json
+
 from fastapi import APIRouter, Depends
 
 from auth.dependencies import get_current_user
@@ -13,7 +15,7 @@ from core.db import get_db
 from services import billing_ledger as ledger
 
 router = APIRouter(prefix='/api/billing', tags=['Azure Billing timeline'])
-KINDS = ('quote', 'bill', 'payment', 'extra', 'credit', 'document', 'service', 'note', 'reminder', 'mail', 'ticket')
+KINDS = ('request', 'quote', 'bill', 'payment', 'extra', 'credit', 'document', 'service', 'note', 'reminder', 'mail', 'ticket')
 
 
 async def rows(db, sql, args):
@@ -73,13 +75,19 @@ async def timeline(db, owner, customer_id):
                          r['amount'], r['currency'], {'type': 'quote', 'id': r['id']}, r['status']))
     for r in await rows(db, 'SELECT id,sent_to,subject,total_due,status,error,created_at FROM billing_reminders WHERE owner_id=? AND customer_id=?', a):
         out.append(event('reminder', r['created_at'], f"Payment reminder {'sent' if r['status'] == 'sent' else r['status']}", f"To {r['sent_to']} · {r['subject']}", r['total_due'], 'INR', {'type': 'reminder', 'id': r['id']}, r['status']))
-    for r in await rows(db, 'SELECT id,kind,status,title,detail,filename,mail_subject,mail_from,mail_date,web_link FROM billing_mail_items WHERE owner_id=? AND customer_id=?', a):
-        out.append(event('mail', r['mail_date'], r['mail_subject'] or r['title'], f"From {r['mail_from']}" + (f" · {r['filename']}" if r['filename'] else '') + f" · {r['detail']}", None, '', {'type': 'mail_item', 'id': r['id'], 'url': r['web_link']}, r['status']))
+    for r in await rows(db, "SELECT id,kind,status,title,detail,filename,mail_subject,mail_from,mail_date,web_link,fields FROM billing_mail_items WHERE owner_id=? AND customer_id=? AND status NOT IN ('removed','skipped')", a):
+        stored = (json.loads(r['fields'] or '{}').get('stored') or []) if r['fields'] else []
+        main = next((i for i, f in enumerate(stored) if f.get('name') != 'message.eml'), -1)
+        out.append(event('mail', r['mail_date'], r['mail_subject'] or r['title'], f"From {r['mail_from']}" + (f" · {r['filename']}" if r['filename'] else '') + f" · {r['detail']}", None, '',
+                         {'type': 'mail_item', 'id': r['id'], 'url': r['web_link'], 'file': main, 'name': stored[main]['name'] if main >= 0 else '', 'kind': r['kind']}, r['status']))
     for r in await rows(db, 'SELECT ticket_id,subject,status,priority,requester,opened_at,resolved_at,url FROM billing_crm_tickets WHERE owner_id=? AND customer_id=?', a):
         ref = {'type': 'ticket', 'id': r['ticket_id'], 'url': r['url']}
         out.append(event('ticket', r['opened_at'], f"Ticket #{r['ticket_id']} opened · {r['subject']}", ' · '.join(x for x in (r['requester'], r['priority'] and f"{r['priority']} priority", r['status']) if x), ref=ref, status=r['status']))
         if r['resolved_at']:
             out.append(event('ticket', r['resolved_at'], f"Ticket #{r['ticket_id']} resolved · {r['subject']}", '', ref=ref, status='resolved'))
+    for r in await rows(db, 'SELECT * FROM billing_action_notes WHERE owner_id=? AND customer_id=?', a):
+        out.append(event('request', r['requested_at'] or r['created_at'], f"{r['action']}{' · ' + r['target'] if r['target'] else ''}", r['text'], None, '',
+                         {'type': 'request', 'id': r['id'], 'source': r['source'], 'source_key': r['source_key'], 'label': r['source_label'], 'url': r['source_link']}, r['status'], r['requested_by']))
     out = [e for e in out if e['at']]
     out.sort(key=lambda e: e['at'], reverse=True)
     return out

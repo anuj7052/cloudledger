@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from auth.dependencies import get_current_user, require_workspace_admin
 from core.db import get_db
 from routers import billing_services
+from services.billing_files import file_response
 from services import billing_blob as blob, billing_ledger as ledger
 
 router = APIRouter(prefix='/api/billing', tags=['Azure Billing quotations'])
@@ -132,13 +133,13 @@ async def upload_quote_file(quote_id: str, file: UploadFile = File(...), user=De
 
 
 @router.get('/quotes/{quote_id}/file')
-async def download_quote_file(quote_id: str, user=Depends(get_current_user), db=Depends(get_db)):
+async def download_quote_file(quote_id: str, user=Depends(get_current_user), db=Depends(get_db), inline: bool = False):
     owner = user['account_id']
     row = await quote_for(db, owner, quote_id)
     if not row['file_path']:
         raise HTTPException(404, 'No file is attached to this quotation.')
     content = await blob.download(owner, row['customer_id'], row['file_path'])
-    return Response(content, media_type='application/octet-stream', headers={'Content-Disposition': f"attachment; filename*=UTF-8''{_quote(row['file_name'] or 'quotation', safe='')}", 'Cache-Control': 'no-store'})
+    return file_response(content, row['file_name'] or 'quotation', inline)
 
 
 @router.post('/quotes/{quote_id}/convert')

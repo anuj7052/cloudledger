@@ -176,6 +176,16 @@ SCHEMAS = {
         PRIMARY KEY(owner_id, customer_id, email)
     )""",
     # Freshdesk tickets of linked customers, copied from the stored CRM snapshot for reports.
+    # Requests found in customer mail / tickets ("please upgrade this VM"), kept as notes.
+    "billing_action_notes": """CREATE TABLE IF NOT EXISTS billing_action_notes (
+        id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, customer_id TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'manual', source_key TEXT NOT NULL DEFAULT '', source_label TEXT NOT NULL DEFAULT '',
+        source_link TEXT NOT NULL DEFAULT '', requested_by TEXT NOT NULL DEFAULT '', requested_at TEXT NOT NULL DEFAULT '',
+        action TEXT NOT NULL DEFAULT '', target TEXT NOT NULL DEFAULT '', text TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open', done_by TEXT NOT NULL DEFAULT '', done_at TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
+        UNIQUE(owner_id, customer_id, source, source_key, text)
+    )""",
     "billing_crm_tickets": """CREATE TABLE IF NOT EXISTS billing_crm_tickets (
         owner_id INTEGER NOT NULL, customer_id TEXT NOT NULL, ticket_id INTEGER NOT NULL,
         subject TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', status_code INTEGER,

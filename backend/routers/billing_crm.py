@@ -79,6 +79,17 @@ async def index_tickets(db, owner, customer_id, data):
     marks = ','.join('?' * (len(TICKET_COLUMNS) + 4))
     await db.executemany(f"INSERT OR REPLACE INTO billing_crm_tickets(owner_id,customer_id,ticket_id,{','.join(TICKET_COLUMNS)},synced_at) VALUES({marks})",
                          [_ticket_values(owner, customer_id, t, stamp) for t in data.get('tickets') or []])
+    for t in data.get('tickets') or []:
+        await ticket_requests(db, owner, customer_id, t, t.get('subject') or '')
+
+
+async def ticket_requests(db, owner, customer_id, t, text):
+    """Requests in a ticket ("please resize the VM") become notes on the customer."""
+    from services.billing_actions import find, save
+    found = find(text)
+    if found:
+        await save(db, owner, customer_id, 'ticket', t['id'], found, f"Ticket #{t['id']} · {t.get('subject') or ''}", t.get('url') or '',
+                   t.get('requester') or '', t.get('opened_at') or t.get('created_at') or '')
 
 
 async def fill(db, owner, user, customer, data, fields, only_empty):
@@ -244,6 +255,9 @@ async def ticket(customer_id: str, ticket_id: int, user=Depends(get_current_user
     customer, snap = await own_ticket(db, owner, customer_id, ticket_id)
     detail = await with_fd(owner, lambda fd: fd.ticket(ticket_id))
     await store_ticket(owner, customer, snap, detail, db)
+    # The customer's own words only: the description and their replies, not our notes.
+    words = [detail.get('subject') or '', detail.get('description') or ''] + [c.get('body') or '' for c in detail.get('conversations') or [] if c.get('incoming') and not c.get('private')]
+    await ticket_requests(db, owner, customer_id, detail, '\n'.join(words))
     await db.commit()
     return detail
 
