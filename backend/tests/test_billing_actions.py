@@ -187,3 +187,13 @@ async def test_rejected_can_be_filed_and_filed_can_be_rejected(db, monkeypatch):
     assert (await mail_routes.undo('s1', USER, db))['item']['status'] == 'undone'
     await mail_routes.undo('r1', USER, db)
     assert await ledger.one(db, 'SELECT id FROM billing_quotes WHERE customer_id=?', (c['id'],)) is None
+
+
+@pytest.mark.asyncio
+async def test_approve_filed_item_again_changes_nothing(db):  # noqa: F811
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme'), USER, db)
+    await db.execute("INSERT INTO billing_mail_items(id,owner_id,message_id,part_id,kind,status,customer_id,title,detail,filename,fields,created) VALUES('k1',1,'m','a','po','approved',?,'PO','','po.pdf','{}',?)",
+                     (c['id'], json.dumps([{'type': 'service', 'id': 's-x'}])))
+    await db.commit()
+    out = await mail_routes.file_item('k1', mail_routes.FileInput(kind='po'), USER, db)
+    assert out['status'] == 'approved' and out['created'] == [{'type': 'service', 'id': 's-x'}]

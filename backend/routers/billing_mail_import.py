@@ -268,6 +268,12 @@ async def file_item(item_id: str, body: FileInput, user=Depends(require_workspac
     customer = dict(await ledger.get_entity(db, owner, 'customer', customer_id))
     if body.kind == item['kind'] and customer_id == item['customer_id'] and item['status'] == 'review':
         return await approve(item_id, user, db)
+    if body.kind == item['kind'] and customer_id == item['customer_id'] and item['status'] in ('approved', 'saved'):
+        # Already filed in that place: approving again just confirms it; nothing is redone.
+        await db.execute('UPDATE billing_mail_items SET reviewed_by=?,reviewed_at=? WHERE owner_id=? AND id=?', (user.get('email') or user['user_id'], datetime.now(timezone.utc).isoformat(timespec='seconds'), owner, item_id))
+        await ledger.audit(db, owner, user['user_id'], 'mail_item', item_id, 'approve', {}, {'kind': body.kind, 'customer_id': customer_id})
+        await db.commit()
+        return shaped(await item_for(db, owner, item_id))
     await importer.file_as(db, owner, dict(item), body.kind, customer)
     item = await item_for(db, owner, item_id)
     await db.execute('UPDATE billing_mail_items SET reviewed_by=?,reviewed_at=? WHERE owner_id=? AND id=?', (user.get('email') or user['user_id'], datetime.now(timezone.utc).isoformat(timespec='seconds'), owner, item_id))

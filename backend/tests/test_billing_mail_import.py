@@ -258,3 +258,16 @@ async def test_sure_matches_file_automatically_quotes_and_other_documents_saved(
     assert any(p.endswith('Network-diagram.docx') or 'Network' in p for p in store)
     await mail_routes.undo(items['Quotation Q-77.pdf']['id'], USER, db)
     assert await ledger_routes.ledger.one(db, 'SELECT id FROM billing_quotes WHERE owner_id=1', ()) is None
+
+
+@pytest.mark.asyncio
+async def test_every_po_is_a_new_entry(db, store, monkeypatch):  # noqa: F811
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme Retail Pvt Ltd', contact_email='ravi@acmeretail.in'), USER, db)
+    await ledger_routes.create_workload(c['id'], ledger_routes.WorkloadInput(name='Prod'), USER, db)
+    monkeypatch.setattr(importer, 'read_document', reader({'PO 1001.pdf': ('PO 1001', {'po_number': '1001'}), 'PO 1002.pdf': ('PO 1002 replaces PO 1001', {'po_number': '1002'}),
+                                                             'PO 1001 copy.pdf': ('PO 1001', {'po_number': '1001'})}))
+    graph = FakeGraph([msg('m1', 'PO', 'ravi@acmeretail.in'), msg('m2', 'New PO, ref 1001', 'ravi@acmeretail.in'), msg('m3', 'PO again', 'ravi@acmeretail.in')],
+                      files={('m1', 'a1'): ('PO 1001.pdf', b'%PDF-1'), ('m2', 'a2'): ('PO 1002.pdf', b'%PDF-2'), ('m3', 'a3'): ('PO 1001 copy.pdf', b'%PDF-3')})
+    await importer.run(db, 1, graph)
+    services = (await service_routes.list_services(c['id'], USER, db))['items']
+    assert sorted(s['po_number'] for s in services) == ['1001', '1002']  # the resent 1001 joins its own PO

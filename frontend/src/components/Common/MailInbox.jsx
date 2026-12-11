@@ -56,7 +56,7 @@ function Decide({ item, customers, fixedCustomer = '', busy, onFile, onReject, o
       <option value="">Choose customer…</option>
       {customers.filter(c => !c.archived || c.id === customer).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
     </select>}
-    <button type="button" disabled={busy || !customer || same} title={same ? 'Already filed here. Change the type or customer to move it.' : undefined} onClick={() => onFile(kind, customer)} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#ea580c] px-3 text-xs font-semibold text-white hover:bg-[#c2410c] disabled:opacity-50">{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}{filed ? 'Move' : 'Approve'}</button>
+    <button type="button" disabled={busy || !customer} title={same ? 'Approve it where it is' : filed ? 'Move it to the chosen type / customer' : undefined} onClick={() => onFile(kind, customer)} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#ea580c] px-3 text-xs font-semibold text-white hover:bg-[#c2410c] disabled:opacity-50">{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}{filed && !same ? 'Move' : 'Approve'}</button>
     {onReject && <button type="button" disabled={busy} onClick={onReject} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-700 px-3 text-xs font-medium text-slate-300 hover:border-rose-400 hover:text-rose-500 disabled:opacity-50"><X className="h-3.5 w-3.5" />Reject</button>}
     {onRemove && <button type="button" disabled={busy} onClick={onRemove} aria-label="Remove" title="Remove: not needed, delete the saved file" className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 hover:text-rose-500 disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" /></button>}
   </span>;
@@ -126,7 +126,10 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
   const removeItem = (item, after) => window.confirm(`Remove ${item.filename || 'this item'}? It is not needed: the saved file and anything created from it are deleted, and it leaves this list. The mail stays in Outlook.`)
     && act(item.id, async () => { await api.removeMailItem(item.id); after?.(); }, 'Removed');
   const where = { invoice: 'Bills', po: 'Services & POs', boq: 'Services & POs', quote: 'Quotations', document: 'the customer’s files' };
-  const fileItem = (item, kind, customer, after) => act(item.id, async () => { await api.fileMailItem(item.id, kind, customer); after?.(); }, `Approved: moved to ${where[kind]}`);
+  const fileItem = (item, kind, customer, after) => {
+    const same = ['approved', 'saved'].includes(item.status) && kind === item.kind && customer === item.customer_id;
+    return act(item.id, async () => { await api.fileMailItem(item.id, kind, customer); after?.(); }, same ? `Approved: stays in ${where[kind]}` : `Approved: moved to ${where[kind]}`);
+  };
   const rejectNew = (item, after) => (item.status === 'unmatched'
     ? act(item.id, async () => { await api.ignoreMailItem(item.id); after?.(); }, 'Rejected')
     : act(item.id, async () => { await api.undoMailItem(item.id); after?.(); }, 'Rejected: nothing saved'));

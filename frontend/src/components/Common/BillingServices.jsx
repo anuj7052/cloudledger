@@ -197,13 +197,14 @@ function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted, 
         {[['PO number', service.po_number || '—'], ['PO date', day(service.po_date)], ['BOQ', service.boq_ref || '—'], ['Activated', day(service.activated_on)], [service.status === 'stopped' ? 'Stopped' : 'Monthly cost', service.status === 'stopped' ? day(service.stopped_on) : money(service.monthly_cost, service.currency)], ['Documents', service.files.length]].map(([k, v]) => <div key={k}><dt className="text-xs text-slate-500">{k}</dt><dd className="mt-0.5 break-words font-medium text-slate-200">{v}</dd></div>)}
       </dl>
       {service.description && <p className="mt-3 whitespace-pre-wrap text-sm text-slate-400">{service.description}</p>}
-      <div className="mt-5">
-        <div role="tablist" aria-label="Service records" className="flex gap-1 overflow-x-auto border-b border-slate-800">
+      <div className="mt-5 grid items-start gap-4 md:grid-cols-[11rem_minmax(0,1fr)]">
+        <nav role="tablist" aria-orientation="vertical" aria-label="Service records" className="flex gap-1 overflow-x-auto rounded-xl border border-slate-800 bg-slate-900 p-1.5 md:block md:space-y-0.5">
+          <p className="hidden px-2.5 pb-1.5 pt-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:block">This PO</p>
           {[['docs', 'Documents', service.files.length, Paperclip], ['quotes', 'Quotations', myQuotes.length, FileText], ['bills', 'Monthly bills', myBills.length, Receipt], ['notes', 'Notes', service.notes.length, MessageSquare]].map(([k, label, n, Icon]) => (
-            <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`-mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium ${tab === k ? 'border-[#ea580c] text-[#c2410c]' : 'border-transparent text-slate-400 hover:text-slate-200'}`}><Icon size={13} />{label}<span className="rounded-full bg-slate-800 px-1.5 text-[10px] tabular-nums text-slate-400">{n}</span></button>
+            <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`flex w-full shrink-0 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition ${tab === k ? 'bg-[#ffedd5] font-semibold text-[#9a3412]' : 'text-slate-300 hover:bg-slate-800'}`}><Icon size={14} className="shrink-0" /><span className="flex-1 truncate">{label}</span><span className={`rounded-full px-1.5 text-[11px] tabular-nums ${tab === k ? 'bg-white/60' : 'bg-slate-800 text-slate-400'}`}>{n}</span></button>
           ))}
-        </div>
-        <div className="pt-3">
+        </nav>
+        <div className="min-w-0">
           {tab === 'docs' && <>
           {canEdit && <div className="mt-2 flex flex-wrap items-center gap-2"><select aria-label="Document type" value={kind} onChange={e => setKind(e.target.value)} className="h-9 rounded-lg border border-slate-700 bg-slate-950 px-2 text-sm text-slate-200">{Object.entries(KINDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select><input ref={fileRef} type="file" multiple className="hidden" onChange={e => e.target.files?.length && upload([...e.target.files])} /><button type="button" className={ghost} disabled={busy} onClick={() => fileRef.current?.click()}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}Upload</button>{poSource && <button type="button" className={ghost} disabled={busy} onClick={() => setFromSp(true)}><CloudDownload size={14} />From SharePoint</button>}</div>}
           {fromSp && <SharePointPicker customerName={customerName} kindLabel={KINDS[kind].split(' ')[0]} onClose={() => setFromSp(false)} onPick={f => { setFromSp(false); upload([f]); }} />}
@@ -286,6 +287,8 @@ export default function BillingServices({ customerId, customerName = '', canEdit
 
   const q = query.trim().toLowerCase();
   const scoped = items.filter(x => !sub || x.workload_id === sub).sort((x, y) => (y.po_date || y.activated_on || '').localeCompare(x.po_date || x.activated_on || ''));
+  // #1 is the oldest PO; every new PO gets the next number.
+  const order = Object.fromEntries([...items].sort((x, y) => (x.po_date || x.activated_on || x.created_at || '').localeCompare(y.po_date || y.activated_on || y.created_at || '')).map((x, i) => [x.id, i + 1]));
   const shown = scoped.filter(s => !q || [s.name, s.po_number, s.boq_ref, s.description, ...s.notes.map(n => n.body), ...s.files.map(f => f.filename)].some(v => (v || '').toLowerCase().includes(q)));
   const activeCost = scoped.filter(s => s.status === 'active').reduce((t, s) => t + (Number(s.monthly_cost) || 0), 0);
   const missing = scoped.filter(x => !x.po_number || !x.files.some(f => f.kind === 'po')).length;
@@ -329,7 +332,7 @@ export default function BillingServices({ customerId, customerName = '', canEdit
                 return (
                   <li key={x.id}>
                     <button type="button" aria-expanded={expanded} onClick={() => setOpen(expanded ? '' : x.id)} className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 text-left transition hover:bg-slate-800/40 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_7rem_6rem_auto]">
-                      <span className="min-w-0"><span className="block truncate text-sm font-semibold text-slate-100">{x.name}</span><span className="block truncate text-xs text-slate-500">{x.po_number ? `PO ${x.po_number}` : 'No PO number'}{x.boq_ref ? ` · ${x.boq_ref}` : ''}{!sub ? ` · ${subName(x.workload_id)}` : ''}</span></span>
+                      <span className="min-w-0"><span className="flex items-center gap-1.5"><span className="shrink-0 rounded-md bg-slate-800 px-1.5 text-[10px] font-semibold tabular-nums text-slate-400" title="PO number in order received">#{order[x.id]}</span><span className="truncate text-sm font-semibold text-slate-100">{x.name}</span></span><span className="block truncate text-xs text-slate-500">{x.po_number ? `PO ${x.po_number}` : 'No PO number'}{x.boq_ref ? ` · ${x.boq_ref}` : ''}{!sub ? ` · ${subName(x.workload_id)}` : ''}</span></span>
                       <span className="hidden truncate text-xs text-slate-400 sm:block">{x.po_date ? `PO ${day(x.po_date)}` : ''}{x.activated_on ? `${x.po_date ? ' · ' : ''}live ${day(x.activated_on)}` : ''}</span>
                       <span className="hidden text-right text-sm tabular-nums text-slate-200 sm:block">{money(x.monthly_cost, x.currency)}</span>
                       <span className="hidden sm:block"><span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${cls}`}>{label}</span></span>

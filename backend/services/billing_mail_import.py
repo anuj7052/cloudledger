@@ -384,7 +384,12 @@ async def apply(db, owner, message, kind, filename, content, text, fields, custo
     services = state['services']
     where = mail_line(message)
     if kind in ('po', 'boq'):
-        service = find_service(services, customer['id'], fields, text)
+        if kind == 'po':
+            # Every PO is its own entry. Only the very same PO number sent again joins it.
+            number = (fields.get('po_number') or '').strip().lower()
+            service = next((s for s in services if number and s['customer_id'] == customer['id'] and (s.get('po_number') or '').strip().lower() == number), None)
+        else:
+            service = find_service(services, customer['id'], fields, text)
         if service:
             await attach(db, owner, service, kind, filename, content, created)
             filled = {}
