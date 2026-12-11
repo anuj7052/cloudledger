@@ -260,8 +260,8 @@ async def file_item(item_id: str, body: FileInput, user=Depends(require_workspac
     a quotation to Quotations, anything else to the customer's files."""
     owner = user['account_id']
     item = await item_for(db, owner, item_id)
-    if item['status'] in ('undone', 'ignored', 'removed', 'skipped'):
-        raise HTTPException(409, 'This item was rejected or removed.')
+    if item['status'] in ('removed', 'skipped'):
+        raise HTTPException(409, 'This item was removed.')
     customer_id = body.customer_id or item['customer_id']
     if not customer_id:
         raise HTTPException(422, 'Choose the customer first.')
@@ -320,7 +320,7 @@ async def approve_all(user=Depends(require_workspace_admin), db=Depends(get_db))
 async def undo(item_id: str, user=Depends(require_workspace_admin), db=Depends(get_db)):
     owner = user['account_id']
     item = await item_for(db, owner, item_id)
-    if item['status'] not in ('review', 'approved'):
+    if item['status'] not in ('review', 'approved', 'saved'):
         raise HTTPException(409, 'Nothing to undo for this item.')
     removed = await importer.undo(db, owner, item)
     await db.execute("UPDATE billing_mail_items SET status='undone',created='[]',reviewed_by=?,reviewed_at=? WHERE owner_id=? AND id=?", (user.get('email') or user['user_id'], datetime.now(timezone.utc).isoformat(timespec='seconds'), owner, item_id))

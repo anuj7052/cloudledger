@@ -47,6 +47,8 @@ const FILE_AS = [['invoice', 'Bill → Bills'], ['po', 'PO → Services & POs'],
 function Decide({ item, customers, fixedCustomer = '', busy, onFile, onReject, onRemove }) {
   const [kind, setKind] = useState(FILE_AS.some(([k]) => k === item.kind) ? item.kind : 'document');
   const [customer, setCustomer] = useState(fixedCustomer || item.customer_id || '');
+  const filed = ['approved', 'saved'].includes(item.status);
+  const same = filed && kind === (item.kind || 'document') && customer === item.customer_id;
   const sel = 'h-8 rounded-lg border border-slate-700 bg-slate-950 px-2 text-xs text-slate-200 outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]';
   return <span className="flex flex-wrap items-center gap-1.5">
     <select aria-label="File as" value={kind} onChange={e => setKind(e.target.value)} className={`${sel} w-44`}>{FILE_AS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}</select>
@@ -54,7 +56,7 @@ function Decide({ item, customers, fixedCustomer = '', busy, onFile, onReject, o
       <option value="">Choose customer…</option>
       {customers.filter(c => !c.archived || c.id === customer).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
     </select>}
-    <button type="button" disabled={busy || !customer} onClick={() => onFile(kind, customer)} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#ea580c] px-3 text-xs font-semibold text-white hover:bg-[#c2410c] disabled:opacity-50">{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}Approve</button>
+    <button type="button" disabled={busy || !customer || same} title={same ? 'Already filed here. Change the type or customer to move it.' : undefined} onClick={() => onFile(kind, customer)} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#ea580c] px-3 text-xs font-semibold text-white hover:bg-[#c2410c] disabled:opacity-50">{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}{filed ? 'Move' : 'Approve'}</button>
     {onReject && <button type="button" disabled={busy} onClick={onReject} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-700 px-3 text-xs font-medium text-slate-300 hover:border-rose-400 hover:text-rose-500 disabled:opacity-50"><X className="h-3.5 w-3.5" />Reject</button>}
     {onRemove && <button type="button" disabled={busy} onClick={onRemove} aria-label="Remove" title="Remove: not needed, delete the saved file" className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 hover:text-rose-500 disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" /></button>}
   </span>;
@@ -117,8 +119,9 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
   const rejectNew = (item, after) => (item.status === 'unmatched'
     ? act(item.id, async () => { await api.ignoreMailItem(item.id); after?.(); }, 'Rejected')
     : act(item.id, async () => { await api.undoMailItem(item.id); after?.(); }, 'Rejected: nothing saved'));
-  const decide = (item, after, fixed = '') => canEdit && <Decide key={item.id + item.kind + item.status} item={item} customers={customers} fixedCustomer={fixed} busy={busy === item.id}
-    onFile={(kind, customer) => fileItem(item, kind, customer, after)} onReject={() => rejectNew(item, after)} onRemove={() => removeItem(item, after)} />;
+  const decide = (item, after, fixed = '') => canEdit && <Decide key={item.id + item.kind + item.status + item.customer_id} item={item} customers={customers} fixedCustomer={fixed} busy={busy === item.id}
+    onFile={(kind, customer) => fileItem(item, kind, customer, after)} onReject={['undone', 'ignored'].includes(item.status) ? null : () => rejectNew(item, after)} onRemove={() => removeItem(item, after)} />;
+  const DECIDE = ['review', 'unmatched', 'approved', 'saved', 'undone', 'ignored'];
   const approve = (item, after) => act(item.id, async () => { await api.approveMailItem(item.id); after?.(); }, item.kind === 'invoice' ? 'Approved: saved under Bills' : 'Approved');
   const actionButtons = (item, after) => canEdit && <>
     {item.status === 'review' && <button type="button" className={primary} disabled={!!busy} onClick={() => approve(item, after)}>{busy === item.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}Approve</button>}
@@ -146,12 +149,12 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
       return <FilePreviewDialog name={file.name || item.filename} fileKey={`${item.id}:${preview.index}`} busy={!!busy} onClose={close}
         subtitle={`${(KIND[item.kind] || KIND.document)[2]} · ${item.customer_name || 'No customer yet'} · ${st}`}
         load={inline => api.downloadMailItemFile(item.id, preview.index, inline)}
-        actions={['review', 'unmatched'].includes(item.status) ? decide(item, close, customerId) : <>{link && <Link className={btn} to={link} onClick={close}>Open &amp; edit</Link>}{actionButtons(item, close)}</>}>
+        actions={DECIDE.includes(item.status) ? <>{link && <Link className={btn} to={link} onClick={close}>Open</Link>}{decide(item, close, customerId)}</> : <>{link && <Link className={btn} to={link} onClick={close}>Open &amp; edit</Link>}{actionButtons(item, close)}</>}>
         <div className="mb-3 rounded-lg bg-slate-950/40 px-3 py-2 text-xs text-slate-400">
           <p className="font-medium text-slate-200">{item.title}</p>
           <p className="mt-0.5">{item.detail}</p>
           <p className="mt-1 text-[11px] text-slate-500">From {item.mail_from} · {day(item.mail_date)} · “{item.mail_subject}”</p>
-          {['review', 'unmatched'].includes(item.status) && <p className="mt-1.5 text-[11px] text-sky-600">Choose what this is, then Approve: a bill goes to Bills, a PO to Services &amp; POs, a quotation to Quotations. Reject and nothing is saved.</p>}
+          {DECIDE.includes(item.status) && <p className="mt-1.5 text-[11px] text-sky-600">Choose what this is, then Approve: a bill goes to Bills, a PO to Services &amp; POs, a quotation to Quotations. Reject and nothing is saved.</p>}
         </div>
       </FilePreviewDialog>;
   })();
@@ -183,7 +186,7 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
             <span className={`shrink-0 text-[11px] font-medium ${stCls}`}>{st}</span>
             <span className="w-14 shrink-0 text-right text-[11px] tabular-nums text-slate-500">{day(item.mail_date).replace(/ \d{4}$/, '')}</span>
             <span className="flex shrink-0 items-center">
-              {item.status === 'review' ? decide(item, null, customerId) : <>
+              {DECIDE.includes(item.status) ? decide(item, null, customerId) : <>
               {canEdit && ['review', 'approved'].includes(item.status) && <button type="button" aria-label={item.status === 'review' ? 'Reject' : 'Undo'} title={item.status === 'review' ? 'Reject' : 'Undo'} className={icon} disabled={!!busy} onClick={() => reject(item)}><Undo2 className="h-4 w-4" /></button>}
               {canEdit && <button type="button" aria-label="Remove" title="Remove (not needed)" className={`${icon} hover:text-rose-500`} disabled={!!busy} onClick={() => removeItem(item)}><Trash2 className="h-4 w-4" /></button>}
               </>}
@@ -244,12 +247,11 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
             <button type="button" disabled={file < 0} onClick={() => setPreview({ item, index: file })} className="block max-w-full truncate text-left text-sm font-medium text-slate-100 enabled:hover:text-[#c2410c]">{item.filename || item.title}</button>
             <p className="truncate text-[11px] text-slate-500">{item.customer_name || <span className="text-amber-600">Customer not found</span>} · {item.mail_from} · {day(item.mail_date)} · “{item.mail_subject}”</p>
           </div>
-          {view === 'new' ? decide(item) : <span className="flex items-center gap-1.5">
-            <span className={`text-[11px] font-medium ${stCls}`}>{st}</span>
+          <span className="flex flex-wrap items-center gap-1.5">
+            {view !== 'new' && <span className={`text-[11px] font-medium ${stCls}`}>{st}</span>}
             {link && view === 'filed' && <Link className={btn} to={link}>Open</Link>}
-            {canEdit && view === 'filed' && item.status === 'approved' && <button type="button" className={btn} disabled={!!busy} onClick={() => reject(item)}><Undo2 className="h-3 w-3" />Undo</button>}
-            {canEdit && <button type="button" aria-label="Remove" title="Remove" className="grid h-7 w-7 place-items-center rounded-md text-slate-500 hover:bg-slate-800 hover:text-rose-500" disabled={!!busy} onClick={() => removeItem(item)}><Trash2 className="h-3.5 w-3.5" /></button>}
-          </span>}
+            {decide(item)}
+          </span>
         </li>;
       })}</ul>}
     </>}

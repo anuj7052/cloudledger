@@ -162,3 +162,28 @@ async def test_remove_entries_mail_import_made(db):  # noqa: F811
     assert left == ['edited']
     item = await ledger.one(db, "SELECT created,fields FROM billing_mail_items WHERE id='i1'", ())
     assert json.loads(item['created']) == [{'type': 'document', 'id': 'd'}] and 'entry_id' not in json.loads(item['fields'])
+
+
+@pytest.mark.asyncio
+async def test_rejected_can_be_filed_and_filed_can_be_rejected(db, monkeypatch):  # noqa: F811
+    from services import billing_mail_import as importer
+
+    async def fake_download(owner, customer, path):
+        return b'%PDF-1.4 quote'
+
+    async def fake_read(kind, content, ext, filename='', ocr=None):
+        return 'Quote Q-5', {'quote_number': 'Q-5'}
+    monkeypatch.setattr(importer.blob, 'download', fake_download)
+    monkeypatch.setattr(importer, 'read_document', fake_read)
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme'), USER, db)
+    stored = json.dumps({'stored': [{'name': 'q.pdf', 'path': f'workspace-1/customer-{c["id"]}/mail/x/q.pdf'}]})
+    for key, status in (('r1', 'undone'), ('s1', 'saved')):
+        await db.execute("INSERT INTO billing_mail_items(id,owner_id,message_id,part_id,kind,status,customer_id,title,detail,filename,mail_subject,mail_from,mail_date,fields,created) VALUES(?,1,?,'a','document',?,?,'Doc','','q.pdf','Quote','Ravi','2026-11-01',?,'[]')",
+                         (key, key, status, c['id'], stored))
+    await db.commit()
+    out = await mail_routes.file_item('r1', mail_routes.FileInput(kind='quote'), USER, db)
+    assert out['status'] == 'approved' and out['kind'] == 'quote'
+    assert (await ledger.one(db, 'SELECT number FROM billing_quotes WHERE customer_id=?', (c['id'],)))['number'] == 'Q-5'
+    assert (await mail_routes.undo('s1', USER, db))['item']['status'] == 'undone'
+    await mail_routes.undo('r1', USER, db)
+    assert await ledger.one(db, 'SELECT id FROM billing_quotes WHERE customer_id=?', (c['id'],)) is None
