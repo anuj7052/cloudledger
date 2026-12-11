@@ -268,6 +268,34 @@ async def remove(item_id: str, user=Depends(require_workspace_admin), db=Depends
     return {'removed': removed}
 
 
+class FileInput(BaseModel):
+    kind: str = Field(pattern=r'^(invoice|po|boq|quote|document)$')
+    customer_id: str = Field(default='', max_length=64)
+
+
+@router.post('/mail-import/{item_id}/file')
+async def file_item(item_id: str, body: FileInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    """Approve as the chosen type: a bill goes to Bills, a PO / BOQ to Services & POs,
+    a quotation to Quotations, anything else to the customer's files."""
+    owner = user['account_id']
+    item = await item_for(db, owner, item_id)
+    if item['status'] in ('undone', 'ignored', 'removed', 'skipped'):
+        raise HTTPException(409, 'This item was rejected or removed.')
+    customer_id = body.customer_id or item['customer_id']
+    if not customer_id:
+        raise HTTPException(422, 'Choose the customer first.')
+    customer = dict(await ledger.get_entity(db, owner, 'customer', customer_id))
+    if body.kind == item['kind'] and customer_id == item['customer_id'] and item['status'] == 'review':
+        return await approve(item_id, user, db)
+    await importer.file_as(db, owner, dict(item), body.kind, customer)
+    item = await item_for(db, owner, item_id)
+    await confirm_bill_documents(db, owner, user, item)
+    await db.execute('UPDATE billing_mail_items SET reviewed_by=?,reviewed_at=? WHERE owner_id=? AND id=?', (user.get('email') or user['user_id'], datetime.now(timezone.utc).isoformat(timespec='seconds'), owner, item_id))
+    await ledger.audit(db, owner, user['user_id'], 'mail_item', item_id, 'file', {'kind': item['kind'], 'status': item['status']}, {'kind': body.kind, 'customer_id': customer_id})
+    await db.commit()
+    return shaped(await item_for(db, owner, item_id))
+
+
 @router.post('/mail-import/approve-all')
 async def approve_all(user=Depends(require_workspace_admin), db=Depends(get_db)):
     owner = user['account_id']

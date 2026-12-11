@@ -702,6 +702,70 @@ async def assign(db, owner, graph, item, customer):
     return status
 
 
+FILE_AS = ('invoice', 'po', 'boq', 'quote', 'document')
+
+
+async def file_as(db, owner, item, kind, customer):
+    """File an imported attachment as the type the user chose (bill, PO, BOQ, quotation
+    or plain document) for the given customer, from the copy kept in storage.
+    Whatever the importer made before is taken back first. Returns the new status."""
+    fields_before = json.loads(item.get('fields') or '{}')
+    stored = fields_before.get('stored') or []
+    file = next((f for f in stored if f.get('name') != 'message.eml' and f.get('path')), None)
+    if not file:
+        raise HTTPException(409, 'The saved copy of this file was not found, so it cannot be filed.')
+    folder = file['path'].split('/')[1].removeprefix('customer-') if file['path'].count('/') >= 2 else ''
+    content = await blob.download(owner, folder, file['path'])
+    if item['status'] in ('review', 'approved'):
+        # Keep the customer we are filing into, even if this import created it.
+        keep = [c for c in json.loads(item.get('created') or '[]') if not (c.get('type') == 'customer' and c.get('id') == customer['id'])]
+        await undo(db, owner, {**item, 'created': json.dumps(keep)})
+    if folder != customer['id']:
+        # Came in as "customer not found": move the copies into this customer's storage.
+        moved = []
+        for f in stored:
+            old = f['path'].split('/')[1].removeprefix('customer-') if f['path'].count('/') >= 2 else ''
+            data = content if f is file else await blob.download(owner, old, f['path'])
+            saved = await blob.upload(owner, customer['id'], 'mail', f['path'].rsplit('/', 2)[-2] if f['path'].count('/') >= 3 else 'moved', f['path'].rsplit('/', 1)[-1], data)
+            moved.append({**f, 'path': saved['id'], 'stored': saved.get('stored', '')})
+            try:
+                await blob.delete(owner, old, f['path'])
+            except HTTPException:
+                pass
+        file = moved[stored.index(file)]
+        stored = moved
+    filename = file['name']
+    message = {'id': item['message_id'], 'subject': item.get('mail_subject') or '', 'bodyPreview': '', 'webLink': item.get('web_link') or '',
+               'receivedDateTime': item.get('mail_date') or '', 'from': {'emailAddress': {'name': item.get('mail_from') or '', 'address': ''}}}
+    created = []
+    if kind == 'document':
+        title, detail, fields = f"Document for {customer['name']}: {filename}", f"Saved in {customer['name']}'s files (your choice).", {}
+        status = 'saved'
+    else:
+        customers, services, distributors = await load(db, owner)
+        mailbox = (await ledger.one(db, 'SELECT mailbox FROM billing_mail_sync WHERE owner_id=?', (owner,)) or {}).get('mailbox', '')
+        state = {'customers': customers, 'services': services, 'distributors': distributors, 'stored': stored, 'internal': domain_of(mailbox)}
+        text, fields = await read_document(kind, content, Path(filename).suffix.lower(), filename, await workspace_config.ocr(owner))
+        if kind == 'invoice' and not (fields.get('net_amount') or fields.get('total_amount')):
+            for k, v in invoices.amounts(item.get('mail_subject') or '').items():
+                fields.setdefault(k, v)
+        result = await apply(db, owner, message, kind, filename, content, text, fields, customer, 'your choice', state, created)
+        if result is None:
+            raise HTTPException(409, 'This is already recorded for that customer (same invoice or quotation number).')
+        title, detail, fields = result
+        if kind == 'invoice':
+            await bill_document(db, owner, customer['id'], fields, filename, content, file['path'], created)
+        if fields.get('entry_id'):
+            await db.execute("UPDATE billing_ledger SET status='recorded',updated_at=CURRENT_TIMESTAMP WHERE owner_id=? AND id=? AND status='needs_review'", (owner, fields['entry_id']))
+        detail = detail.replace('Marked “to check”', 'Filed')
+        status = 'approved'
+    await db.execute('UPDATE billing_mail_items SET kind=?,status=?,customer_id=?,title=?,detail=?,fields=?,created=? WHERE owner_id=? AND id=?',
+                     (kind, status, customer['id'], title[:300], detail[:2000], json.dumps({**fields, 'stored': stored}, default=str)[:20000], json.dumps(created), owner, item['id']))
+    for c in created:
+        await ledger.audit(db, owner, ACTOR, c['type'] if c['type'] != 'service_fields' else 'service', c['id'], 'filed', {}, {'mail_item': item['id'], 'as': kind})
+    return status
+
+
 async def undo(db, owner, item):
     """Remove what the import created, newest first. Records a person has since
     edited are kept when deleting them would lose their work."""

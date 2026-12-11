@@ -65,3 +65,51 @@ async def test_approve_files_bill_reject_takes_it_out_remove_deletes_file(db, mo
     assert await ledger.one(db, "SELECT id FROM billing_documents WHERE id='d2'", ()) is None
     assert deleted == [stored[0]['path']]  # the mail itself is kept
     assert all(i['id'] != 'i2' for i in (await mail_routes.list_items('', '', USER, db))['items'])
+
+
+@pytest.mark.asyncio
+async def test_approve_as_chosen_type(db, monkeypatch):  # noqa: F811
+    from services import billing_mail_import as importer
+    files, deleted = {}, []
+
+    async def fake_download(owner, customer, path):
+        assert path.startswith(f'workspace-{owner}/customer-{customer}/')
+        return files.get(path, b'%PDF-1.4 PO 3800003584')
+
+    async def fake_upload(owner, customer, period, kind, filename, content):
+        path = f'workspace-{owner}/customer-{customer}/{period}/{kind}/{filename}'
+        files[path] = content
+        return {'id': path, 'stored': 'azure_blob'}
+
+    async def fake_delete(owner, customer, path):
+        deleted.append(path)
+
+    async def fake_read(kind, content, ext, filename='', ocr=None):
+        return 'PO 3800003584', ({'po_number': '3800003584'} if kind == 'po' else {'quote_number': 'Q-9', 'net_amount': '1195'})
+    for mod in (importer.blob, mail_routes.blob):
+        monkeypatch.setattr(mod, 'download', fake_download)
+        monkeypatch.setattr(mod, 'upload', fake_upload)
+        monkeypatch.setattr(mod, 'delete', fake_delete)
+    monkeypatch.setattr(importer, 'read_document', fake_read)
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Bellsonica'), USER, db)
+    w = await __import__('routers.billing_ledger', fromlist=['x']).create_workload(c['id'], __import__('routers.billing_ledger', fromlist=['x']).WorkloadInput(name='Prod'), USER, db)
+    await db.execute("INSERT INTO billing_ledger(id,owner_id,customer_id,workload_id,period,currency,status,amount_basis,updated_by) VALUES('e1',1,?,?,'2026-11','INR','needs_review','unspecified','mail-import')", (c['id'], w['id']))
+    mine = f'workspace-1/customer-{c["id"]}/mail/x/po.pdf'
+    await db.execute("INSERT INTO billing_mail_items(id,owner_id,message_id,part_id,kind,status,customer_id,title,detail,filename,mail_subject,mail_from,mail_date,fields,created) VALUES('i1',1,'m1','a','invoice','review',?,'Bill','','po.pdf','PO for VM','Mahesh','2026-04-22',?,?)",
+                     (c['id'], json.dumps({'stored': [{'name': 'po.pdf', 'path': mine}], 'entry_id': 'e1'}), json.dumps([{'type': 'entry', 'id': 'e1'}])))
+    lost = 'workspace-1/customer-unassigned/mail/y/quote.pdf'
+    await db.execute("INSERT INTO billing_mail_items(id,owner_id,message_id,part_id,kind,status,customer_id,title,detail,filename,mail_subject,mail_from,mail_date,fields,created) VALUES('i2',1,'m2','b','quote','unmatched','','Quote','','quote.pdf','Disk quote','Anuj','2026-06-11',?,'[]')",
+                     (json.dumps({'stored': [{'name': 'quote.pdf', 'path': lost}]}),))
+    await db.commit()
+    out = await mail_routes.file_item('i1', mail_routes.FileInput(kind='po'), USER, db)
+    assert out['kind'] == 'po' and out['status'] == 'approved'
+    assert await ledger.one(db, "SELECT id FROM billing_ledger WHERE id='e1'", ()) is None  # the wrong bill is gone
+    assert (await ledger.one(db, "SELECT po_number FROM billing_services WHERE customer_id=?", (c['id'],)))['po_number'] == '3800003584'
+    with pytest.raises(HTTPException):
+        await mail_routes.file_item('i2', mail_routes.FileInput(kind='quote'), USER, db)  # no customer chosen
+    out = await mail_routes.file_item('i2', mail_routes.FileInput(kind='quote', customer_id=c['id']), USER, db)
+    quote = await ledger.one(db, "SELECT number,file_path FROM billing_quotes WHERE customer_id=?", (c['id'],))
+    assert quote['number'] == 'Q-9' and quote['file_path'].startswith(f'workspace-1/customer-{c["id"]}/')
+    assert out['status'] == 'approved' and deleted == [lost]
+    with pytest.raises(HTTPException):
+        await mail_routes.file_item('i1', mail_routes.FileInput(kind='invoice'), OTHER, db)
