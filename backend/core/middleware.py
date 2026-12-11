@@ -114,7 +114,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # MSAL renews tokens in a hidden iframe pointed at the login host.
         # Without this, every silent refresh fails and the user is bounced to
         # an interactive sign-in roughly once an hour.
-        "frame-src https://login.microsoftonline.com; "
+        # blob: lets the document preview show a PDF or picture the page has
+        # just downloaded (only PDF and image types are ever turned into one).
+        "frame-src blob: https://login.microsoftonline.com; "
         "object-src 'none'; "
         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     )
