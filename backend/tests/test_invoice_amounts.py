@@ -28,3 +28,9 @@ def test_mail_body_style_sentence():
 
 def test_percentages_and_years_are_not_amounts():
     assert amounts("Total Tax 18%\nInvoice Total 2026") == {}
+
+
+def test_total_without_label_uses_largest_currency_figure():
+    from services.billing_invoices import amounts
+    text = "Azure plan November\nPhone 98765 43210\nCharges ₹ 1,200.00\nService fee Rs. 18,450.50\nThank you"
+    assert amounts(text)['total_amount'] == '18450.50'

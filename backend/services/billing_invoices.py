@@ -95,6 +95,17 @@ def amounts(text):
 
     net = max(found["net"]) if found["net"] else None
     total = max(found["total"]) if found["total"] else (max(found["bare"]) if found["bare"] else None)
+    if total is None and not found["net"]:
+        # No labelled total: take the largest figure written with a currency sign / code
+        # (₹, Rs, INR, USD). Only ever shown as a suggestion for a person to check.
+        money = []
+        for line in lines:
+            if IN_WORDS.search(line) or SKIP.search(line):
+                continue
+            if re.search(r"₹|\brs\.?\s|\binr\b|\busd\b|\$", line, re.I):
+                money += _figures(line)
+        if money:
+            total = max(money)
     tax = max(found["tax"]) if found["tax"] else None
     if tax is None and (found["igst"] or (found["cgst"] and found["sgst"])):
         tax = found["igst"][-1] if found["igst"] else found["cgst"][-1] + found["sgst"][-1]

@@ -244,5 +244,15 @@ async def customer_ledger(db, owner, customer):
         share = per.get(row['id'])
         row['allocated_cost'] = None if not share or share['cost'] is None else str(share['cost'])
         row['shared_cost'] = str(share['shared']) if share and share['shared'] else None
-    return {'workloads': workloads, 'entries': entries, 'months': month_totals(entries, (per, months)),
+    # The customer's bills (Bills & uploads), so a month can show its PDF as proof.
+    async with db.execute("SELECT id,kind,period,filename,invoice_number,net_amount,tax_amount,currency,status,drive_id FROM billing_documents WHERE owner_id=? AND customer_id=? ORDER BY period DESC,created_at DESC", (owner, customer)) as cursor:
+        documents = [dict(row) for row in await cursor.fetchall()]
+    known = {d['id'] for d in documents}
+    for row in entries:
+        try:
+            proof = json.loads(row.get('proof_documents') or '[]')
+        except ValueError:
+            proof = []
+        row['proof_documents'] = [d for d in proof if d in known]
+    return {'workloads': workloads, 'entries': entries, 'documents': documents, 'months': month_totals(entries, (per, months)),
             'tenant_costs': [{'period': p, 'currency': c, 'tenant_cost': str(v['tenant_cost']), 'unallocated': str(v['unallocated'])} for (p, c), v in sorted(months.items())]}

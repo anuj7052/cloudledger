@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, Archive, ChevronDown, FileSpreadsheet, Filter, History, Info, Layers, Loader2, Pencil, Plus, RotateCcw, Search, StickyNote, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Archive, ChevronDown, FileSpreadsheet, Filter, History, Info, Layers, Loader2, Paperclip, Pencil, Plus, RotateCcw, Search, StickyNote, Trash2, X } from 'lucide-react';
 import { Bar, CartesianGrid, Cell, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { trailColor, trailDay } from '../../utils/approvalTrail';
 import * as api from '../../api/client';
@@ -8,6 +8,7 @@ import { errorMessage } from '../../utils/apiError';
 import { billingMonth, billingMoney } from '../../utils/billingPresentation';
 import { BillingNotice } from '../billing-ui/workspace';
 import Modal from './Modal';
+import { FilePreview } from './FilePreview';
 import ExtraChargeInvoice from './ExtraChargeInvoice';
 import { PAYMENT_STATE_STYLE } from '../../utils/extraCharge';
 
@@ -154,6 +155,74 @@ function ChartTip({ active, payload, label, steps = [] }) {
   );
 }
 
+/* Remark on one monthly entry, edited in place (Enter saves, Esc cancels). */
+function RemarkCell({ row, canEdit, onSave }) {
+  const [edit, setEdit] = useState(false);
+  const [text, setText] = useState(row.notes || '');
+  const save = async () => { setEdit(false); if (text.trim() !== (row.notes || '').trim()) await onSave(text); };
+  if (edit) return <td className="px-2 py-1.5" onClick={e => e.stopPropagation()}>
+    <input autoFocus aria-label="Remark" value={text} maxLength={4000} placeholder="Add a remark" onChange={e => setText(e.target.value)} onBlur={save}
+      onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { setText(row.notes || ''); setEdit(false); } }}
+      className="h-7 w-full min-w-[10rem] rounded-md border border-[#ea580c] bg-slate-950 px-2 text-xs text-slate-100 outline-none" />
+  </td>;
+  return <td className="max-w-[14rem] px-3 py-2" onClick={e => { if (canEdit && !row.archived) { e.stopPropagation(); setText(row.notes || ''); setEdit(true); } }} title={canEdit ? 'Click to edit the remark' : undefined}>
+    {row.notes ? <span className="line-clamp-2 text-xs leading-4 text-slate-300">{row.notes}</span> : canEdit && !row.archived ? <span className="text-xs text-slate-600 hover:text-[#c2410c]">+ Remark</span> : <span className="text-slate-600">—</span>}
+  </td>;
+}
+
+const DOC_KIND = { customer: 'Customer invoice', distributor: 'Distributor invoice', azure_usage: 'Azure usage bill' };
+/* Bills from Bills & uploads that match an entry: linked ones, else same month and invoice number. */
+function proofFor(row, documents) {
+  const linked = (row.proof_documents || []).map(id => documents.find(d => d.id === id)).filter(Boolean);
+  if (linked.length) return { docs: linked, linked: true };
+  const nums = [row.invoice_number, row.distributor_invoice].filter(Boolean);
+  return { docs: documents.filter(d => d.period === row.period && d.invoice_number && nums.includes(d.invoice_number)), linked: false };
+}
+
+/* Proof for one monthly entry: pick the bills that prove it and view the PDF. */
+function ProofDialog({ row, documents, canEdit, onSave, onClose }) {
+  const [linked, setLinked] = useState(row.proof_documents || []);
+  const [remark, setRemark] = useState(row.notes || '');
+  const [busy, setBusy] = useState(false);
+  const [others, setOthers] = useState(false);
+  const month = documents.filter(d => d.period === row.period || linked.includes(d.id));
+  const rest = documents.filter(d => !month.includes(d));
+  const auto = proofFor({ ...row, proof_documents: [] }, documents).docs.map(d => d.id);
+  const [open, setOpen] = useState(linked[0] || auto[0] || month[0]?.id || '');
+  const doc = documents.find(d => d.id === open);
+  const [err, setErr] = useState('');
+  const save = async (body, done) => { setBusy(true); setErr(''); try { await onSave(body); done?.(); } catch (e) { setErr(errorMessage(e)); } finally { setBusy(false); } };
+  const toggle = id => { const next = linked.includes(id) ? linked.filter(x => x !== id) : [...linked, id]; save({ proof_documents: next }, () => setLinked(next)); };
+  const item = d => <li key={d.id}>
+    <div className={`flex items-center gap-2 rounded-lg px-2 py-1.5 ${open === d.id ? 'bg-[#ffedd5]' : 'hover:bg-slate-800/60'}`}>
+      {canEdit && <input type="checkbox" aria-label={`Use ${d.filename} as proof`} className="accent-[#ea580c]" checked={linked.includes(d.id)} disabled={busy} onChange={() => toggle(d.id)} />}
+      <button type="button" onClick={() => setOpen(d.id)} className="min-w-0 flex-1 text-left">
+        <span className={`block truncate text-xs font-medium ${open === d.id ? 'text-[#9a3412]' : 'text-slate-100'}`}>{d.filename}</span>
+        <span className="block truncate text-[11px] text-slate-500">{DOC_KIND[d.kind] || d.kind} · {billingMonth(d.period)}{d.invoice_number ? ` · ${d.invoice_number}` : ''}{auto.includes(d.id) && !linked.includes(d.id) ? ' · matches invoice no.' : ''}</span>
+      </button>
+    </div>
+  </li>;
+  return <Modal size="2xl" title={`Proof · ${row.workload}`} subtitle={`${billingMonth(row.period)} · ${row.invoice_number || 'No invoice number'}`} icon={Paperclip} onClose={onClose} busy={busy}>
+    {err && <p role="alert" className="mb-3 rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-600">{err}</p>}
+        <div className="grid gap-4 md:grid-cols-[16rem_minmax(0,1fr)]">
+      <div className="space-y-3">
+        <div>
+          <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Bills for {billingMonth(row.period)}</p>
+          {month.length ? <ul className="space-y-0.5">{month.map(item)}</ul> : <p className="text-xs text-slate-500">No bill uploaded for this month. Upload it under Bills &amp; uploads.</p>}
+          {rest.length > 0 && <button type="button" onClick={() => setOthers(v => !v)} className="mt-1 text-[11px] font-medium text-[#c2410c] hover:underline">{others ? 'Hide other months' : `Other months (${rest.length})`}</button>}
+          {others && <ul className="mt-1 max-h-48 space-y-0.5 overflow-y-auto">{rest.map(item)}</ul>}
+          {canEdit && <p className="mt-2 text-[11px] text-slate-500">Tick the bills that prove this entry. Amounts are not changed.</p>}
+        </div>
+        <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Remark
+          <textarea value={remark} disabled={!canEdit || busy} onChange={e => setRemark(e.target.value)} rows={3} maxLength={4000} placeholder="e.g. paid by NEFT on 5 Dec, waiting for credit note…" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs font-normal normal-case tracking-normal text-slate-100 outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]" />
+        </label>
+        {canEdit && remark.trim() !== (row.notes || '').trim() && <button type="button" disabled={busy} onClick={() => save({ notes: remark })} className={`${primary} h-8 text-xs`}>Save remark</button>}
+      </div>
+      <div className="min-w-0">{doc ? <FilePreview name={doc.filename} fileKey={doc.id} height="62vh" load={inline => api.downloadBillingDocument(doc.id, inline)} /> : <div className="grid h-full min-h-[16rem] place-items-center rounded-lg border border-dashed border-slate-700 text-sm text-slate-500">Pick a bill to see it here</div>}</div>
+    </div>
+  </Modal>;
+}
+
 export default function BillingLedger({ customerId, canEdit, initialReview = false, initialMonth = '', onOpenTrail }) {
   const [trail, setTrail] = useState([]);
   const [data, setData] = useState(null);
@@ -166,6 +235,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
   const [invoiceFor, setInvoiceFor] = useState('');
   const [credits, setCredits] = useState([]);
   const [detail, setDetail] = useState(null);
+  const [proof, setProof] = useState(null);
   // Filters
   const [range, setRange] = useState('all'); // all | fy:<year> | y:<year> | custom
   const [from, setFrom] = useState('');
@@ -331,7 +401,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
         {!shown.length ? <p className="px-4 py-10 text-center text-sm text-slate-400">{reviewOnly ? 'Nothing to check.' : 'No records match these filters.'}{chips.length > 0 && <> <button type="button" onClick={clearAll} className="font-semibold text-[#c2410c] hover:underline">Clear filters</button></>}</p> : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[50rem] text-sm">
-              <thead className="bg-slate-950/40 text-left text-[11px] font-medium uppercase tracking-wide text-slate-500"><tr>{['Subscription / item', 'Invoice', 'Billed', 'Cost', 'Profit', 'Received', 'Status', ''].map(h => <th key={h} className={`px-3 py-2 font-medium ${['Billed', 'Cost', 'Profit', 'Received'].includes(h) ? 'text-right' : ''}`}>{h}</th>)}</tr></thead>
+              <thead className="bg-slate-950/40 text-left text-[11px] font-medium uppercase tracking-wide text-slate-500"><tr>{['Subscription / item', 'Invoice', 'Billed', 'Cost', 'Profit', 'Received', 'Status', 'Remark', ''].map(h => <th key={h} className={`px-3 py-2 font-medium ${['Billed', 'Cost', 'Profit', 'Received'].includes(h) ? 'text-right' : ''}`}>{h}</th>)}</tr></thead>
               {groups.map(g => (
                 <tbody key={g.period}>
                   {(!month || groups.length > 1) && <tr className="border-y border-slate-800 bg-slate-950/50">
@@ -340,7 +410,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
                     <td className="px-3 py-2 text-right text-xs font-semibold tabular-nums text-slate-200">{billingMoney(g.t.billed, 'INR')}</td>
                     <td className="px-3 py-2 text-right text-xs font-semibold tabular-nums text-slate-200">{billingMoney(g.t.cost - g.t.credit, 'INR')}</td>
                     <td className={`px-3 py-2 text-right text-xs font-semibold tabular-nums ${g.t.profit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{billingMoney(g.t.profit, 'INR')}</td>
-                    <td className="px-3 py-2 text-right text-xs tabular-nums text-slate-400">{g.t.received ? billingMoney(g.t.received, 'INR') : '—'}</td><td colSpan={2} />
+                    <td className="px-3 py-2 text-right text-xs tabular-nums text-slate-400">{g.t.received ? billingMoney(g.t.received, 'INR') : '—'}</td><td colSpan={3} />
                   </tr>}
                   {g.rows.map(r => {
                     if (r.kind === 'extra') {
@@ -352,7 +422,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{x.distributor_amount != null ? billingMoney(x.distributor_amount, x.currency) : '—'}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums text-emerald-500">{billingMoney(Number(x.amount) - Number(x.distributor_amount || 0), x.currency)}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{x.received_amount != null ? <span className="text-slate-100">{billingMoney(x.received_amount, x.currency)}</span> : <span className="text-slate-600">—</span>}{Number(x.balance) > 0.005 && <span className="block text-[11px] text-amber-500">due {billingMoney(x.balance, x.currency)}</span>}</td>
-                        <td className="px-3 py-2"><span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${PAYMENT_STATE_STYLE[x.payment_state] || 'bg-slate-800 text-slate-400'}`}>{x.payment_status || 'Recorded'}</span></td><td />
+                        <td className="px-3 py-2"><span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${PAYMENT_STATE_STYLE[x.payment_state] || 'bg-slate-800 text-slate-400'}`}>{x.payment_status || 'Recorded'}</span></td><td /><td />
                       </tr>;
                     }
                     if (r.kind === 'cn') {
@@ -363,7 +433,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
                         <td className="px-3 py-2 text-right text-slate-600">—</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-violet-500">− {billingMoney(c.amount, c.currency)}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums text-emerald-500">+ {billingMoney(c.amount, c.currency)}</td>
-                        <td className="px-3 py-2 text-right text-slate-600">—</td><td className="px-3 py-2"><span className="rounded-full bg-violet-500/10 px-2 py-0.5 text-[11px] font-medium text-violet-500">Credit</span></td><td />
+                        <td className="px-3 py-2 text-right text-slate-600">—</td><td className="px-3 py-2"><span className="rounded-full bg-violet-500/10 px-2 py-0.5 text-[11px] font-medium text-violet-500">Credit</span></td><td /><td />
                       </tr>;
                     }
                     if (r.kind === 'tenant') {
@@ -373,7 +443,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
                         <td className="px-3 py-2 text-right text-slate-600">—</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(t.unallocated, t.currency)}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums text-rose-500">{billingMoney(-Number(t.unallocated), t.currency)}</td>
-                        <td className="px-3 py-2 text-right text-slate-600">—</td><td className="px-3 py-2"><span className="rounded-full bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-600">Tenant cost</span></td><td />
+                        <td className="px-3 py-2 text-right text-slate-600">—</td><td className="px-3 py-2"><span className="rounded-full bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-600">Tenant cost</span></td><td /><td />
                       </tr>;
                     }
                     const row = r.raw;
@@ -383,20 +453,21 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
                     const many = billsBySubMonth[`${row.period}:${row.workload_id}`];
                     return (
                       <tr key={row.id} onClick={() => setDetail(row)} className={`cursor-pointer border-b border-slate-800/60 hover:bg-slate-800/40 ${r.archived ? 'opacity-50' : ''}`}>
-                        <td className="max-w-[16rem] px-3 py-2"><p className="truncate font-medium text-slate-100">{row.workload}{many > 1 && <span className="ml-1.5 rounded bg-slate-800 px-1.5 text-[10px] font-medium text-slate-400">{many} bills</span>}</p><p className="truncate text-[11px] text-slate-500">{row.billing_type || 'Azure usage'}{row.distributor ? ` · ${row.distributor}` : ''}{row.notes ? ' · ' : ''}{row.notes && <StickyNote className="inline h-3 w-3 text-amber-500" />}</p></td>
+                        <td className="max-w-[16rem] px-3 py-2"><p className="truncate font-medium text-slate-100">{row.workload}{many > 1 && <span className="ml-1.5 rounded bg-slate-800 px-1.5 text-[10px] font-medium text-slate-400">{many} bills</span>}</p><p className="truncate text-[11px] text-slate-500">{row.billing_type || 'Azure usage'}{row.distributor ? ` · ${row.distributor}` : ''}</p></td>
                         <td className="whitespace-nowrap px-3 py-2 text-slate-400">{row.invoice_number || '—'}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(row.customer_amount, row.currency)}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100" title={row.shared_cost ? 'Includes a share of the whole-tenant distributor cost' : undefined}>{billingMoney(cost, row.currency)}{row.shared_cost && <span className="block text-[11px] text-sky-600">{row.cost_scope === 'tenant' || Number(row.shared_cost) === Number(cost) ? 'share of tenant cost' : `incl. ${billingMoney(row.shared_cost, row.currency)} tenant share`}</span>}</td>
                         <td className={`whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums ${p == null ? 'text-slate-500' : p >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{p == null ? '—' : billingMoney(p, row.currency)}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{row.received_amount != null ? <><span className="text-slate-100">{billingMoney(row.received_amount, row.currency)}</span>{due > 0.005 && <span className="block text-[11px] text-amber-500">due {billingMoney(due, row.currency)}</span>}</> : <span className="text-slate-600">—</span>}</td>
                         <td className="px-3 py-2"><span className="flex flex-wrap gap-1">{r.archived ? <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400">Archived</span> : r.review ? <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600">To check</span> : r.pay ? <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${PAY[r.pay][1]}`}>{PAY[r.pay][0]}</span> : <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600">Recorded</span>}</span></td>
-                        <td className="whitespace-nowrap px-2 py-2.5 text-right">{canEdit && !r.archived && <button type="button" aria-label="Edit bill" title="Edit" onClick={ev => { ev.stopPropagation(); setEditing({ kind: 'entry', workload: row.workload_id, row, subName: row.workload }); }} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"><Pencil className="h-3.5 w-3.5" /></button>}{canEdit && <button type="button" aria-label="Delete bill" title="Delete bill" disabled={busy} onClick={ev => { ev.stopPropagation(); if (window.confirm(`Delete this bill for ${row.workload} (${billingMonth(row.period)}${row.invoice_number ? `, ${row.invoice_number}` : ''})? This cannot be undone. Use Archive instead to keep it.`)) run(() => api.deleteBillingItem('entry', row.id)); }} className="rounded p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"><Trash2 className="h-3.5 w-3.5" /></button>}</td>
+                        <RemarkCell row={row} canEdit={canEdit} onSave={notes => run(() => api.updateBillingEntryMeta(row.id, { notes }))} />
+                        <td className="whitespace-nowrap px-2 py-2.5 text-right">{(() => { const pf = proofFor(row, data.documents || []); return <button type="button" aria-label="Bill proof" title={pf.docs.length ? `${pf.docs.length} bill${pf.docs.length === 1 ? '' : 's'} as proof${pf.linked ? '' : ' (matched by invoice number)'} · view` : 'No bill linked · add proof'} onClick={ev => { ev.stopPropagation(); setProof(row); }} className={`relative rounded p-1.5 hover:bg-slate-800 ${pf.docs.length ? (pf.linked ? 'text-[#ea580c]' : 'text-sky-500') : 'text-slate-600 hover:text-slate-300'}`}><Paperclip className="h-3.5 w-3.5" />{pf.docs.length > 0 && <span className="absolute -right-0.5 -top-0.5 grid h-3.5 min-w-[0.875rem] place-items-center rounded-full bg-[#ea580c] px-0.5 text-[9px] font-bold text-white">{pf.docs.length}</span>}</button>; })()}{canEdit && !r.archived && <button type="button" aria-label="Edit bill" title="Edit" onClick={ev => { ev.stopPropagation(); setEditing({ kind: 'entry', workload: row.workload_id, row, subName: row.workload }); }} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"><Pencil className="h-3.5 w-3.5" /></button>}{canEdit && <button type="button" aria-label="Delete bill" title="Delete bill" disabled={busy} onClick={ev => { ev.stopPropagation(); if (window.confirm(`Delete this bill for ${row.workload} (${billingMonth(row.period)}${row.invoice_number ? `, ${row.invoice_number}` : ''})? This cannot be undone. Use Archive instead to keep it.`)) run(() => api.deleteBillingItem('entry', row.id)); }} className="rounded p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"><Trash2 className="h-3.5 w-3.5" /></button>}</td>
                       </tr>
                     );
                   })}
                 </tbody>
               ))}
-              {groups.length > 1 && <tfoot><tr className="border-t-2 border-slate-700 bg-slate-950/60 text-xs font-semibold"><td className="px-3 py-2 text-slate-100">Total · {scopeTitle}</td><td /><td className="px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(totals.billed, 'INR')}</td><td className="px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(totals.cost - totals.credit, 'INR')}</td><td className={`px-3 py-2 text-right tabular-nums ${totals.profit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{billingMoney(totals.profit, 'INR')}</td><td className="px-3 py-2 text-right tabular-nums text-slate-300">{billingMoney(totals.received, 'INR')}</td><td colSpan={2} /></tr></tfoot>}
+              {groups.length > 1 && <tfoot><tr className="border-t-2 border-slate-700 bg-slate-950/60 text-xs font-semibold"><td className="px-3 py-2 text-slate-100">Total · {scopeTitle}</td><td /><td className="px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(totals.billed, 'INR')}</td><td className="px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(totals.cost - totals.credit, 'INR')}</td><td className={`px-3 py-2 text-right tabular-nums ${totals.profit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{billingMoney(totals.profit, 'INR')}</td><td className="px-3 py-2 text-right tabular-nums text-slate-300">{billingMoney(totals.received, 'INR')}</td><td colSpan={3} /></tr></tfoot>}
             </table>
           </div>
         )}
@@ -439,10 +510,13 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
           {[['Customer billed', billingMoney(detail.customer_amount, detail.currency)], ['Distributor cost', billingMoney(detail.distributor_amount, detail.currency)], ['Azure usage', billingMoney(detail.usage_amount, detail.currency)], ['Received', billingMoney(detail.received_amount, detail.currency)], ['Received on', detail.received_on || '—'], ['Bill type', detail.billing_type || 'Azure usage'], ['Distributor', detail.distributor || '—'], ['Distributor invoice', detail.distributor_invoice || '—'], ['Amounts', { net: 'Before tax', gross: 'Including tax' }[detail.amount_basis] || 'Not confirmed']].map(([k, v]) => <div key={k}><dt className="text-xs text-slate-500">{k}</dt><dd className="mt-0.5 font-medium tabular-nums text-slate-200">{v}</dd></div>)}
         </dl>
         {detail.payment_status && <p className="mt-4 rounded-lg bg-slate-800/40 px-3 py-2 text-sm text-slate-300"><span className="text-xs text-slate-500">Payment remark · </span>{detail.payment_status}</p>}
-        {detail.notes && <div className="mt-3 rounded-lg border-l-2 border-amber-500 bg-amber-500/5 px-3 py-2"><p className="text-xs font-medium text-amber-600">Notes</p><p className="mt-1 whitespace-pre-wrap text-sm text-slate-200">{detail.notes}</p></div>}
+        {detail.notes && <div className="mt-3 rounded-lg border-l-2 border-amber-500 bg-amber-500/5 px-3 py-2"><p className="text-xs font-medium text-amber-600">Remark</p><p className="mt-1 whitespace-pre-wrap text-sm text-slate-200">{detail.notes}</p></div>}
+        <button type="button" onClick={() => { setProof(detail); setDetail(null); }} className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-[#ea580c] hover:text-[#c2410c]"><Paperclip className="h-3.5 w-3.5" />{proofFor(detail, data.documents || []).docs.length ? 'View bill proof' : 'Add bill proof'}</button>
         {detail.source_row && <details className="mt-4 text-xs text-slate-500"><summary className="cursor-pointer">Imported from spreadsheet row {detail.source_row}</summary><div className="mt-2 space-y-1">{Object.entries(detail.raw_cells?.month || {}).map(([key, value]) => <p key={key}><strong>{key.replaceAll('_', ' ')}:</strong> {value || 'Blank in source'}</p>)}</div></details>}
       </Modal>}
 
+      {proof && <ProofDialog key={proof.id} row={(data.entries || []).find(e => e.id === proof.id) || proof} documents={data.documents || []} canEdit={canEdit && !proof.archived} onClose={() => setProof(null)}
+        onSave={async body => { await api.updateBillingEntryMeta(proof.id, body); setRevision(v => v + 1); }} />}
       {editing && <Editor key={`${editing.kind}:${editing.row?.id || 'new'}`} editing={editing} busy={busy} onCancel={() => setEditing(null)} onSave={body => run(async () => { if (editing.kind === 'workload') await api.saveBillingWorkload(customerId, editing.row.id, body); else await api.saveBillingEntry(editing.workload, editing.row.id, body); setEditing(null); })} />}
 
       {history && <Modal title="Change history" icon={History} onClose={() => setHistory(null)}>

@@ -1022,6 +1022,7 @@ export const createBillingCreditNote = (customer, body) => api.post(`/billing/cu
 export const updateBillingCreditNote = (id, body) => api.put(`/billing/credit-notes/${encodeURIComponent(id)}`, body).then(r => r.data);
 export const deleteBillingCreditNote = id => api.delete(`/billing/credit-notes/${encodeURIComponent(id)}`).then(r => r.data);
 export const getBillingCustomersSummary = () => api.get('/billing/customers-summary').then(r => r.data);
+export const updateBillingEntryMeta = (id, body) => api.patch(`/billing/ledger/entries/${encodeURIComponent(id)}/meta`, body).then(r => r.data);
 export const getBillingLedger = id => api.get(`/billing/customers/${encodeURIComponent(id)}/ledger`).then(r => r.data);
 export const saveBillingWorkload = (customer, id, body) => (id ? api.put(`/billing/workloads/${encodeURIComponent(id)}`, body) : api.post(`/billing/customers/${encodeURIComponent(customer)}/workloads`, body)).then(r => r.data);
 export const saveBillingEntry = (workload, id, body) => (id ? api.put(`/billing/ledger/entries/${encodeURIComponent(id)}`, body) : api.post(`/billing/workloads/${encodeURIComponent(workload)}/entries`, body)).then(r => r.data);

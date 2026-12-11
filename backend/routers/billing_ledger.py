@@ -164,6 +164,36 @@ async def update_entry(entry_id: str, body: EntryInput, user=Depends(require_wor
     return await ledger.get_entity(db, owner, 'entry', entry_id)
 
 
+class EntryMetaInput(BaseModel):
+    notes: str | None = Field(default=None, max_length=4000)
+    proof_documents: list[str] | None = Field(default=None, max_length=20)
+
+
+@router.patch('/ledger/entries/{entry_id}/meta')
+async def update_entry_meta(entry_id: str, body: EntryMetaInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    """Remark and proof bills of one monthly entry. Amounts are never touched here."""
+    owner = user['account_id']
+    before = await ledger.get_entity(db, owner, 'entry', entry_id)
+    await active_customer(db, owner, before['customer_id'])
+    after = {}
+    if body.notes is not None:
+        after['notes'] = body.notes.strip()
+    if body.proof_documents is not None:
+        ids = list(dict.fromkeys(body.proof_documents))
+        for doc in ids:
+            row = await ledger.one(db, 'SELECT customer_id FROM billing_documents WHERE owner_id=? AND id=?', (owner, doc))
+            if not row or row['customer_id'] != before['customer_id']:
+                raise HTTPException(404, 'That bill was not found for this customer.')
+        after['proof_documents'] = json.dumps(ids)
+    if not after:
+        return await ledger.get_entity(db, owner, 'entry', entry_id)
+    await db.execute(f"UPDATE billing_ledger SET {','.join(k + '=?' for k in after)},updated_by=?,updated_at=CURRENT_TIMESTAMP,revision=revision+1 WHERE owner_id=? AND id=?",
+                     (*after.values(), user['user_id'], owner, entry_id))
+    await ledger.audit(db, owner, user['user_id'], 'entry', entry_id, 'update', {k: before.get(k) for k in after}, after)
+    await db.commit()
+    return await ledger.get_entity(db, owner, 'entry', entry_id)
+
+
 BULK_HEADERS = ('Customer', 'Subscription', 'Owner')
 
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { Building2, CheckCheck, CheckCircle2, ChevronDown, Download, ExternalLink, Link2, Unlink, FileCheck2, FileSpreadsheet, FileText, Inbox, Paperclip, ScanText, Loader2, Mail, Receipt, RefreshCw, Trash2, Undo2, UserPlus, X, Eye, MoreHorizontal } from 'lucide-react';
@@ -68,7 +68,18 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
   const [busy, setBusy] = useState('');
   const [preview, setPreview] = useState(null);
   const [custTabPick, setCustTab] = useState('');
-  const [open, setOpen] = useState(!collapsible);
+  // The main page remembers whether you left the inbox open, so it does not snap shut after an action or reload.
+  const [open, setOpenRaw] = useState(() => !collapsible || localStorage.getItem('mailInboxOpen') === '1');
+  const [menu, setMenu] = useState(false);
+  const menuRef = useRef(null);
+  const setOpen = next => setOpenRaw(cur => { const v = typeof next === 'function' ? next(cur) : next; if (collapsible) localStorage.setItem('mailInboxOpen', v ? '1' : '0'); if (!v) setMenu(false); return v; });
+  useEffect(() => {
+    if (!menu) return undefined;
+    const away = e => { if (menuRef.current && !menuRef.current.contains(e.target)) setMenu(false); };
+    const esc = e => { if (e.key === 'Escape') setMenu(false); };
+    document.addEventListener('mousedown', away); document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
+  }, [menu]);
   const [error, setError] = useState('');
 
   const load = useCallback(() => api.getMailImport(customerId ? { customer_id: customerId } : {}).then(setData).catch(e => setError(errorMessage(e))), [customerId]);
@@ -218,15 +229,15 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
         {sync.connected
           ? <button type="button" className={btn} disabled={!!busy} onClick={importNow}>{busy === 'run' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}{busy === 'run' ? 'Checking…' : 'Check mail'}</button>
           : <button type="button" className={primary} disabled={!!busy} onClick={connect}>{busy === 'connect' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Link2 className="h-3.5 w-3.5" />}Connect my mail</button>}
-        <details className="relative">
-          <summary aria-label="More mail options" className="grid h-7 w-7 cursor-pointer list-none place-items-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100"><MoreHorizontal className="h-4 w-4" /></summary>
-          <div className="absolute right-0 z-20 mt-1 w-72 space-y-1 rounded-lg border border-slate-700 bg-slate-900 p-2 text-xs shadow-xl">
+        <div ref={menuRef} className="relative">
+          <button type="button" aria-label="More mail options" aria-expanded={menu} onClick={() => setMenu(v => !v)} className={`grid h-7 w-7 place-items-center rounded-md hover:bg-slate-800 hover:text-slate-100 ${menu ? 'bg-slate-800 text-slate-100' : 'text-slate-400'}`}><MoreHorizontal className="h-4 w-4" /></button>
+          {menu && <div onClick={e => { if (e.target.closest('button')) setMenu(false); }} className="absolute right-0 z-20 mt-1 w-72 space-y-1 rounded-lg border border-slate-700 bg-slate-900 p-2 text-xs shadow-xl">
             <label className="flex items-start gap-2 rounded px-2 py-1.5 text-slate-300 hover:bg-slate-800"><input type="checkbox" className="mt-0.5 accent-[#ea580c]" checked={sync.auto_approve !== false} disabled={!!busy} onChange={e => setAuto(e.target.checked)} /><span>File automatically when the customer is certain<span className="block text-[11px] text-slate-500">Off: every new file waits here for you.</span></span></label>
             {(counts.review || counts.approved) > 0 && <button type="button" className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-slate-300 hover:bg-slate-800" disabled={!!busy} onClick={rereadAll}><ScanText className="h-3.5 w-3.5" />Refresh suggested amounts</button>}
             <button type="button" className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-slate-300 hover:bg-slate-800" disabled={!!busy} onClick={cleanEntries}><Trash2 className="h-3.5 w-3.5" />Remove Monthly billing entries made from mail</button>
             {sync.connected && <button type="button" className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-rose-500 hover:bg-slate-800" disabled={!!busy} onClick={disconnect}><Unlink className="h-3.5 w-3.5" />Disconnect mail</button>}
-          </div>
-        </details>
+          </div>}
+        </div>
       </div>}
     </header>
     {open && <>

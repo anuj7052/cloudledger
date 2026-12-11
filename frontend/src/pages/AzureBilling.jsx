@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowUpRight, Building2, CalendarRange, FileText, Link2, CheckCircle2, Download, Eye, Layers, Mail, Upload, Settings, Handshake, History, FileSignature } from 'lucide-react';
+import { Trash2, ArrowLeft, ArrowUpRight, Building2, CalendarRange, FileText, Link2, CheckCircle2, Download, Eye, Layers, Mail, Upload, Settings, Handshake, History, FileSignature } from 'lucide-react';
 import Modal from '../components/Common/Modal';
 import * as api from '../api/client';
 import { errorMessage } from '../utils/apiError';
@@ -17,17 +17,6 @@ import toast from 'react-hot-toast';
 import AzureLinks, { CustomerAzureChip } from '../components/Common/AzureLinks';
 import { CustomerDirectory, CustomerHeader, ProfileTabs } from '../components/billing-ui/crm';
 import { BillingPage, BillingNotice, BillingEmpty, BillingSettingsTabs, billingInput as input, billingButton as primary, billingSecondary as secondary, billingPanel as panel } from '../components/billing-ui/workspace';
-
-async function viewFile(load, filename) {
-  const tab = window.open('', '_blank');
-  try {
-    const ext = filename.split('.').pop().toLowerCase();
-    const blob = new Blob([await load()], { type: ext === 'pdf' ? 'application/pdf' : ext === 'png' ? 'image/png' : 'image/jpeg' });
-    const url = URL.createObjectURL(blob);
-    if (tab) tab.location.href = url; else window.open(url, '_blank');
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-  } catch { tab?.close(); window.alert('Could not open this document. Try Download original.'); }
-}
 
 const TYPES = { customer: 'Customer invoice', distributor: 'Distributor invoice', azure_usage: 'Azure usage bill' };
 
@@ -48,14 +37,21 @@ function saveFile(blob, filename) {
 
 function Review({ document, onSaved }) {
   const suggestion = document.extraction?.suggestions || {};
-  const [form, setForm] = useState({ invoice_number: document.invoice_number || suggestion.invoice_number || '', period: document.period, currency: document.currency || suggestion.currency || '', net_amount: document.net_amount ?? suggestion.net_amount ?? '', tax_amount: document.tax_amount ?? suggestion.tax_amount ?? '0' });
+  const [form, setForm] = useState({ invoice_number: document.invoice_number || suggestion.invoice_number || '', period: document.period, currency: document.currency || suggestion.currency || '', net_amount: document.net_amount ?? '', tax_amount: document.tax_amount ?? '' });
+  const read = [['total_amount', 'Total'], ['net_amount', 'Before tax'], ['tax_amount', 'Tax']].filter(([k]) => suggestion[k] != null && suggestion[k] !== '');
+  const use = (k, v) => setForm(f => (k === 'total_amount' ? { ...f, net_amount: suggestion.tax_amount ? String(Number(v) - Number(suggestion.tax_amount)) : v, tax_amount: suggestion.tax_amount || f.tax_amount || '0' } : { ...f, [k]: v }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   return <form className="space-y-4" onSubmit={async e => {
     e.preventDefault(); setBusy(true); setError('');
     try { await api.reviewBillingDocument(document.id, form); onSaved(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   }}>
-    <p className="text-sm text-slate-300">Check the amounts against the bill above, then approve. Credit notes use negative amounts.</p>
+    <p className="text-sm text-slate-300">Enter the amounts from the bill above, then approve. Credit notes use negative amounts.</p>
+    {read.length > 0 && <div className="flex flex-wrap items-center gap-2 rounded-lg border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-xs">
+      <span className="font-medium text-sky-700">Read from the file</span>
+      {read.map(([k, label]) => <button key={k} type="button" onClick={() => use(k, suggestion[k])} title={k === 'total_amount' ? 'Fill before-tax and tax from this total' : `Use as ${label.toLowerCase()}`} className={`rounded-full border px-2.5 py-1 tabular-nums ${k === 'total_amount' ? 'border-sky-500/60 font-semibold text-sky-800' : 'border-slate-700 text-slate-300'} hover:bg-sky-500/10`}>{label} {billingMoney(suggestion[k], suggestion.currency || document.currency || 'INR')} · Use</button>)}
+      <span className="w-full text-[11px] text-slate-500">Nothing is filled in by itself. Check against the PDF, then press Use or type the amount.</span>
+    </div>}
     <div className="grid gap-4 sm:grid-cols-2">{[['invoice_number', 'Invoice number', 'text'], ['period', 'Billing month', 'month'], ['currency', 'Currency, e.g. INR', 'text'], ['net_amount', 'Amount before tax', 'number'], ['tax_amount', 'Tax', 'number']].map(([key, label, type]) => <Field key={key} label={label} type={type} required={key !== 'invoice_number'} step={type === 'number' ? '.0001' : undefined} pattern={key === 'currency' ? '[A-Z]{3}' : undefined} value={form[key]} onChange={e => setForm({ ...form, [key]: key === 'currency' ? e.target.value.toUpperCase() : e.target.value })} />)}</div>
     {error && <BillingNotice error>{error}</BillingNotice>}<button className={primary} disabled={busy}>{busy ? 'Saving…' : 'Approve — amounts are right'}</button>
   </form>;
@@ -181,12 +177,13 @@ function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
               <td className="whitespace-nowrap px-3 py-2.5 text-slate-300">{TYPES[doc.kind]}</td>
               <td className="whitespace-nowrap px-3 py-2.5 text-slate-300">{billingMonth(doc.period)}</td>
               <td className="whitespace-nowrap px-3 py-2.5 text-slate-400">{doc.invoice_number || '—'}</td>
-              <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums text-slate-100">{billingMoney(doc.net_amount, doc.currency || 'INR')}</td>
+              <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums text-slate-100">{doc.net_amount != null && doc.net_amount !== '' ? billingMoney(doc.net_amount, doc.currency || 'INR') : doc.extraction?.suggestions?.total_amount ? <span className="text-xs font-normal text-sky-600" title="Read from the file, not saved. Open the bill to check and enter it.">read: {billingMoney(doc.extraction.suggestions.total_amount, doc.extraction.suggestions.currency || 'INR')} total</span> : '—'}</td>
               <td className="px-3 py-2.5"><span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${doc.status === 'needs_review' ? 'bg-amber-500/10 text-amber-600' : doc.status === 'void' ? 'bg-slate-800 text-slate-400' : 'bg-emerald-500/10 text-emerald-600'}`}>{documentStatus(doc.status)}</span></td>
               <td className="whitespace-nowrap px-2 py-2.5 text-right"><span className="inline-flex items-center gap-1">
-                {doc.storage_provider === 'azure_blob' && /\.(pdf|png|jpe?g)$/i.test(doc.filename) && <button title="View" aria-label={`View ${doc.filename}`} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100" disabled={busy} onClick={() => viewFile(() => api.downloadBillingDocument(doc.id), doc.filename)}><Eye size={15} /></button>}
+                {doc.storage_provider === 'azure_blob' && /\.(pdf|png|jpe?g)$/i.test(doc.filename) && <button title="View" aria-label={`View ${doc.filename}`} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100" disabled={busy} onClick={() => setReview(doc.id)}><Eye size={15} /></button>}
                 {doc.storage_provider === 'azure_blob' ? <button title="Download" aria-label={`Download ${doc.filename}`} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100" disabled={busy} onClick={() => run(async () => saveFile(await api.downloadBillingDocument(doc.id), doc.filename))}><Download size={15} /></button> : <SharePointLink url={doc.web_url} />}
                 {canEdit && doc.status !== 'void' && <button className={`ml-1 rounded-md px-2.5 py-1 text-xs font-semibold ${doc.status === 'needs_review' ? 'bg-[#ea580c] text-white hover:bg-[#c2410c]' : 'border border-slate-700 text-slate-300 hover:bg-slate-800'}`} onClick={() => setReview(doc.id)}>{doc.status === 'needs_review' ? 'Check amounts' : 'Edit'}</button>}
+                {canEdit && <button title="Delete" aria-label={`Delete ${doc.filename}`} className="rounded p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500" disabled={busy} onClick={() => { if (window.confirm(`Delete ${doc.filename}? The bill and its file are removed for good. This cannot be undone.`)) run(async () => { await api.deleteBillingDocument(doc.id); refresh(); setMessage(`${doc.filename} deleted.`); }); }}><Trash2 size={15} /></button>}
               </span></td>
             </tr>)}</tbody>
           </table></div>

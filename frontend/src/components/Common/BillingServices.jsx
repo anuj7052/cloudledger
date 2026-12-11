@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
-import { CalendarCheck, ChevronDown, ChevronRight, CloudDownload, Download, ExternalLink, Eye, FileText, Folder, Layers, Loader2, MessageSquare, Paperclip, Pencil, Plus, ScanText, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { CalendarCheck, ChevronDown, ChevronRight, CloudDownload, Download, ExternalLink, Eye, FileText, Folder, Layers, Loader2, MessageSquare, Paperclip, Pencil, Plus, Receipt, ScanText, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import Modal from './Modal';
 import FilePreviewDialog from './FilePreview';
 import * as api from '../../api/client';
@@ -20,6 +20,7 @@ const btn = 'inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-
 const primary = `${btn} bg-[#ea580c] text-[#ffffff] hover:bg-[#c2410c]`;
 const ghost = `${btn} border border-slate-700 text-slate-300 hover:border-[#ea580c] hover:text-[#c2410c]`;
 const money = (v, c = 'INR') => (v == null || v === '' ? '—' : `${c} ${Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+const month = p => (p ? new Date(`${p}-01T00:00:00`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' }) : '—');
 const day = d => (d ? new Date(`${d.slice(0, 10)}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
 const when = d => (d ? new Date(d.replace(' ', 'T') + 'Z').toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 const size = n => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
@@ -163,7 +164,13 @@ function ServiceForm({ initial, customerId, subscriptions, onSave, onCancel, bus
   );
 }
 
-function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted, customerName = '', poSource = false }) {
+function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted, customerName = '', poSource = false, quotes = [], entries = [], documents = [] }) {
+  const [tab, setTab] = useState('docs');
+  const [previewOther, setPreviewOther] = useState(null);
+  const myQuotes = quotes.filter(q => q.service_id === service.id);
+  const from = (service.activated_on || '').slice(0, 7);
+  const to = service.status === 'stopped' ? (service.stopped_on || '').slice(0, 7) : '';
+  const myBills = entries.filter(e => e.workload_id === service.workload_id && !e.archived && (!from || e.period >= from) && (!to || e.period <= to)).sort((a, b) => b.period.localeCompare(a.period));
   const [fromSp, setFromSp] = useState(false);
   const [kind, setKind] = useState('po');
   const [note, setNote] = useState('');
@@ -190,19 +197,47 @@ function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted, 
         {[['PO number', service.po_number || '—'], ['PO date', day(service.po_date)], ['BOQ', service.boq_ref || '—'], ['Activated', day(service.activated_on)], [service.status === 'stopped' ? 'Stopped' : 'Monthly cost', service.status === 'stopped' ? day(service.stopped_on) : money(service.monthly_cost, service.currency)], ['Documents', service.files.length]].map(([k, v]) => <div key={k}><dt className="text-xs text-slate-500">{k}</dt><dd className="mt-0.5 break-words font-medium text-slate-200">{v}</dd></div>)}
       </dl>
       {service.description && <p className="mt-3 whitespace-pre-wrap text-sm text-slate-400">{service.description}</p>}
-      <div className="mt-5 grid gap-5 lg:grid-cols-2">
-        <section>
-          <h4 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500"><Paperclip size={13} />Documents & proof</h4>
+      <div className="mt-5">
+        <div role="tablist" aria-label="Service records" className="flex gap-1 overflow-x-auto border-b border-slate-800">
+          {[['docs', 'Documents', service.files.length, Paperclip], ['quotes', 'Quotations', myQuotes.length, FileText], ['bills', 'Monthly bills', myBills.length, Receipt], ['notes', 'Notes', service.notes.length, MessageSquare]].map(([k, label, n, Icon]) => (
+            <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`-mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium ${tab === k ? 'border-[#ea580c] text-[#c2410c]' : 'border-transparent text-slate-400 hover:text-slate-200'}`}><Icon size={13} />{label}<span className="rounded-full bg-slate-800 px-1.5 text-[10px] tabular-nums text-slate-400">{n}</span></button>
+          ))}
+        </div>
+        <div className="pt-3">
+          {tab === 'docs' && <>
           {canEdit && <div className="mt-2 flex flex-wrap items-center gap-2"><select aria-label="Document type" value={kind} onChange={e => setKind(e.target.value)} className="h-9 rounded-lg border border-slate-700 bg-slate-950 px-2 text-sm text-slate-200">{Object.entries(KINDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select><input ref={fileRef} type="file" multiple className="hidden" onChange={e => e.target.files?.length && upload([...e.target.files])} /><button type="button" className={ghost} disabled={busy} onClick={() => fileRef.current?.click()}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}Upload</button>{poSource && <button type="button" className={ghost} disabled={busy} onClick={() => setFromSp(true)}><CloudDownload size={14} />From SharePoint</button>}</div>}
           {fromSp && <SharePointPicker customerName={customerName} kindLabel={KINDS[kind].split(' ')[0]} onClose={() => setFromSp(false)} onPick={f => { setFromSp(false); upload([f]); }} />}
           {!service.files.length ? <p className="mt-2 text-xs text-slate-500">No documents yet. Upload the PO, BOQ or approval email as proof.</p> : <ul className="mt-2 divide-y divide-slate-800 rounded-lg border border-slate-800">{service.files.map(f => <li key={f.id} className="flex items-center gap-2 px-3 py-2 text-sm"><FileText size={15} className="shrink-0 text-[#ea580c]" /><span className="rounded bg-[#ffedd5] px-1.5 text-[11px] font-medium text-[#9a3412]">{KINDS[f.kind] || f.kind}</span><span className="min-w-0 flex-1 truncate text-slate-200" title={f.filename}>{f.filename}</span><span className="hidden text-xs text-slate-500 sm:inline">{size(f.size)} · {when(f.created_at)}</span>{viewable(f) && <button type="button" aria-label={`View ${f.filename}`} title="View" onClick={() => view(f)} className="rounded p-1 text-slate-500 hover:text-[#c2410c]"><Eye size={14} /></button>}<button type="button" aria-label={`Download ${f.filename}`} onClick={() => download(f)} className="rounded p-1 text-slate-500 hover:text-[#c2410c]"><Download size={14} /></button>{canEdit && <button type="button" aria-label={`Delete ${f.filename}`} onClick={() => window.confirm(`Delete ${f.filename}?`) && act(() => api.deleteBillingServiceFile(f.id), 'Document deleted')} className="rounded p-1 text-slate-500 hover:text-red-400"><X size={14} /></button>}</li>)}</ul>}
-        </section>
-        <section>
-          <h4 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500"><MessageSquare size={13} />Notes</h4>
+        </>}
+          {tab === 'quotes' && (!myQuotes.length ? <p className="text-xs text-slate-500">No quotation linked to this service. Link one from the Quotations tab (Convert / Link to service).</p> : <ul className="divide-y divide-slate-800 rounded-lg border border-slate-800">{myQuotes.map(q => (
+            <li key={q.id} className="flex flex-wrap items-center gap-3 px-3 py-2">
+              <FileText size={15} className="shrink-0 text-[#ea580c]" />
+              <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium text-slate-100">{q.title || q.number || 'Quotation'}</span><span className="block truncate text-[11px] text-slate-500">{[q.number, day(q.quote_date), q.status].filter(v => v && v !== '—').join(' · ')}</span></span>
+              <span className="text-sm tabular-nums text-slate-200">{money(q.amount, q.currency)}</span>
+              {q.file_path && <button type="button" title="View" aria-label={`View ${q.file_name || 'quotation'}`} onClick={() => setPreviewOther({ name: q.file_name || 'Quotation', key: `q:${q.id}`, load: inline => api.downloadQuoteFile(q.id, inline) })} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"><Eye size={15} /></button>}
+            </li>))}</ul>)}
+          {tab === 'bills' && (!myBills.length ? <p className="text-xs text-slate-500">No monthly bill for this subscription{service.activated_on ? ` since ${day(service.activated_on)}` : ''} yet.</p> : <>
+            <p className="mb-2 text-[11px] text-slate-500">Monthly billing of the subscription “{subName}”{service.activated_on ? ` since ${day(service.activated_on)}` : ''}. Bills are per subscription, so every service on it shares them.</p>
+            <div className="overflow-x-auto rounded-lg border border-slate-800"><table className="w-full min-w-[34rem] text-xs">
+              <thead className="bg-slate-950/40 text-left text-[10px] uppercase tracking-wide text-slate-500"><tr>{['Month', 'Invoice', 'Billed', 'Cost', 'Remark', ''].map(h => <th key={h} className={`px-3 py-1.5 font-medium ${['Billed', 'Cost'].includes(h) ? 'text-right' : ''}`}>{h}</th>)}</tr></thead>
+              <tbody>{myBills.map(e => { const linked = (e.proof_documents || []).map(id => documents.find(d => d.id === id)).filter(Boolean); const proof = linked.length ? linked : documents.filter(d => d.period === e.period && d.invoice_number && [e.invoice_number, e.distributor_invoice].includes(d.invoice_number)); return (
+                <tr key={e.id} className="border-t border-slate-800/70">
+                  <td className="whitespace-nowrap px-3 py-1.5 font-medium text-slate-200">{month(e.period)}</td>
+                  <td className="px-3 py-1.5 text-slate-400">{e.invoice_number || '—'}</td>
+                  <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-slate-100">{money(e.customer_amount, e.currency)}</td>
+                  <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-slate-300">{money(e.allocated_cost ?? e.distributor_amount, e.currency)}</td>
+                  <td className="max-w-[12rem] truncate px-3 py-1.5 text-slate-400" title={e.notes || ''}>{e.notes || '—'}</td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right">{proof.length ? proof.map(d => <button key={d.id} type="button" title={`View ${d.filename}`} aria-label={`View ${d.filename}`} onClick={() => setPreviewOther({ name: d.filename, key: `d:${d.id}`, load: inline => api.downloadBillingDocument(d.id, inline) })} className="rounded p-1 text-[#ea580c] hover:bg-slate-800"><Paperclip size={13} /></button>) : <span className="text-[10px] text-slate-600" title="Link the bill PDF in Monthly billing (paperclip)">no PDF</span>}</td>
+                </tr>); })}</tbody>
+            </table></div>
+          </>)}
+          {tab === 'notes' && <>
           {canEdit && <form className="mt-2 flex gap-2" onSubmit={e => { e.preventDefault(); if (note.trim()) act(async () => { await api.addBillingServiceNote(service.id, note.trim()); setNote(''); }, 'Note added'); }}><input value={note} onChange={e => setNote(e.target.value)} placeholder="e.g. Approved by Ravi on call, PO to follow" className="h-9 min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100 outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]" /><button className={ghost} disabled={busy || !note.trim()}>Add</button></form>}
           {!service.notes.length ? <p className="mt-2 text-xs text-slate-500">No notes yet.</p> : <ol className="mt-2 space-y-2">{service.notes.map(n => <li key={n.id} className="rounded-lg border-l-2 border-[#ea580c] bg-slate-800/40 px-3 py-2"><p className="whitespace-pre-wrap text-sm text-slate-200">{n.body}</p><p className="mt-1 flex items-center justify-between text-[11px] text-slate-500"><span>{n.author} · {when(n.created_at)}</span>{canEdit && <button type="button" aria-label="Delete note" onClick={() => window.confirm('Delete this note?') && act(() => api.deleteBillingServiceNote(n.id))} className="hover:text-red-400"><Trash2 size={12} /></button>}</p></li>)}</ol>}
-        </section>
+        </>}
+        </div>
       </div>
+      {previewOther && <FilePreviewDialog name={previewOther.name} fileKey={previewOther.key} subtitle={service.name} load={previewOther.load} onClose={() => setPreviewOther(null)} />}
       {previewFile && <FilePreviewDialog name={previewFile.filename} fileKey={previewFile.id} subtitle={service.name} load={inline => api.downloadBillingServiceFile(previewFile.id, inline)} onClose={() => setPreviewFile(null)} />}
     </article>
   );
@@ -210,6 +245,7 @@ function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted, 
 
 export default function BillingServices({ customerId, customerName = '', canEdit }) {
   const [ledger, setLedger] = useState(null);
+  const [quotes, setQuotes] = useState([]);
   const [items, setItems] = useState(null);
   const [sub, setSub] = useState('');
   const [editing, setEditing] = useState(null);
@@ -221,6 +257,7 @@ export default function BillingServices({ customerId, customerName = '', canEdit
     let live = true;
     Promise.all([api.getBillingLedger(customerId), api.listBillingServices(customerId)])
       .then(([l, s]) => { if (live) { setLedger(l); setItems(s.items || []); } })
+      .then(() => api.listQuotes(customerId)).then(q => { if (live && q) setQuotes(q.items || []); })
       .catch(e => { if (live) { toast.error(errorMessage(e)); setItems([]); setLedger({ workloads: [] }); } });
     return () => { live = false; };
   }, [customerId]);
@@ -298,7 +335,7 @@ export default function BillingServices({ customerId, customerName = '', canEdit
                       <span className="hidden sm:block"><span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${cls}`}>{label}</span></span>
                       <span className="flex flex-wrap items-center justify-end gap-2 text-xs text-slate-500">{gaps.length > 0 && <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-600">Missing {gaps.join(', ')}</span>}<span className="inline-flex items-center gap-0.5"><Paperclip size={12} />{x.files.length}</span><span className="inline-flex items-center gap-0.5"><MessageSquare size={12} />{x.notes.length}</span><ChevronDown size={16} className={`transition ${expanded ? 'rotate-180' : ''}`} /></span>
                     </button>
-                    {expanded && <div className="border-t border-slate-800"><ServiceCard service={x} subName={subName(x.workload_id)} canEdit={canEdit} customerName={customerName} poSource={poSource} onChanged={load} onEdit={() => setEditing(x)} onDeleted={() => { setItems(list => list.filter(i => i.id !== x.id)); setOpen(''); }} /></div>}
+                    {expanded && <div className="border-t border-slate-800"><ServiceCard service={x} quotes={quotes} entries={ledger.entries || []} documents={ledger.documents || []} subName={subName(x.workload_id)} canEdit={canEdit} customerName={customerName} poSource={poSource} onChanged={load} onEdit={() => setEditing(x)} onDeleted={() => { setItems(list => list.filter(i => i.id !== x.id)); setOpen(''); }} /></div>}
                   </li>
                 );
               })}
