@@ -38,6 +38,17 @@ class QuoteInput(BaseModel):
     amount_basis: Literal['net', 'gross'] = 'net'
     status: Literal[STATUSES] = 'sent'
     notes: str = Field(default='', max_length=4000)
+    service_id: str | None = Field(default=None, max_length=64)  # link to a PO / service; '' unlinks
+
+
+async def service_link(db, owner, customer_id, body, row):
+    if body.service_id is None:
+        return row
+    if body.service_id:
+        svc = await ledger.one(db, 'SELECT customer_id FROM billing_services WHERE owner_id=? AND id=?', (owner, body.service_id))
+        if not svc or svc['customer_id'] != customer_id:
+            raise HTTPException(404, 'That PO / service was not found for this customer.')
+    return {**row, 'service_id': body.service_id}
 
 
 class ConvertInput(BaseModel):
@@ -87,7 +98,7 @@ async def list_quotes(customer_id: str, user=Depends(get_current_user), db=Depen
 async def create_quote(customer_id: str, body: QuoteInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
     owner = user['account_id']
     await ledger.get_entity(db, owner, 'customer', customer_id)
-    key, row = str(uuid.uuid4()), values(body)
+    key, row = str(uuid.uuid4()), await service_link(db, owner, customer_id, body, values(body))
     await db.execute(f"INSERT INTO billing_quotes(id,owner_id,customer_id,{','.join(row)},created_by) VALUES(?,?,?,{','.join('?' * len(row))},?)", (key, owner, customer_id, *row.values(), user['user_id']))
     await ledger.audit(db, owner, user['user_id'], 'quote', key, 'create', {}, row)
     await db.commit()
@@ -98,7 +109,7 @@ async def create_quote(customer_id: str, body: QuoteInput, user=Depends(require_
 async def update_quote(quote_id: str, body: QuoteInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
     owner = user['account_id']
     before = await quote_for(db, owner, quote_id)
-    row = values(body)
+    row = await service_link(db, owner, before['customer_id'], body, values(body))
     await db.execute(f"UPDATE billing_quotes SET {','.join(f'{k}=?' for k in row)},updated_at=CURRENT_TIMESTAMP WHERE owner_id=? AND id=?", (*row.values(), owner, quote_id))
     await ledger.audit(db, owner, user['user_id'], 'quote', quote_id, 'update', {k: before[k] for k in row}, row)
     await db.commit()
@@ -110,6 +121,8 @@ async def delete_quote(quote_id: str, user=Depends(require_workspace_admin), db=
     owner = user['account_id']
     row = await quote_for(db, owner, quote_id)
     await db.execute('DELETE FROM billing_quotes WHERE owner_id=? AND id=?', (owner, quote_id))
+    from services.billing_mail_import import released
+    await released(db, owner, 'quote', [quote_id])
     await ledger.audit(db, owner, user['user_id'], 'quote', quote_id, 'delete', output(row), {})
     await db.commit()
     return {'deleted': True}

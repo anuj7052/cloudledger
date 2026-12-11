@@ -134,14 +134,18 @@ async def update_service(service_id: str, body: ServiceInput, user=Depends(requi
 async def delete_service(service_id: str, user=Depends(require_workspace_admin), db=Depends(get_db)):
     owner = user['account_id']
     before = await service_for(db, owner, service_id)
-    async with db.execute('SELECT item_id FROM billing_service_files WHERE owner_id=? AND service_id=?', (owner, service_id)) as cursor:
-        paths = [r[0] for r in await cursor.fetchall()]
+    async with db.execute('SELECT item_id,id FROM billing_service_files WHERE owner_id=? AND service_id=?', (owner, service_id)) as cursor:
+        found = [tuple(r) for r in await cursor.fetchall()]
+    paths = [r[0] for r in found]
     for path in paths:
         await blob.delete(owner, before['customer_id'], path)
     await db.execute('DELETE FROM billing_service_files WHERE owner_id=? AND service_id=?', (owner, service_id))
     await db.execute('DELETE FROM billing_service_notes WHERE owner_id=? AND service_id=?', (owner, service_id))
     await remove_service_notes(db, owner, service_id)
     await db.execute('DELETE FROM billing_services WHERE owner_id=? AND id=?', (owner, service_id))
+    from services.billing_mail_import import released
+    await released(db, owner, 'service_file', [r[1] for r in found])
+    await released(db, owner, 'service', [service_id])
     await ledger.audit(db, owner, user['user_id'], 'service', service_id, 'delete', before, {'files_removed': len(paths)})
     await db.commit()
     return {'deleted': True}
@@ -252,6 +256,8 @@ async def delete_service_file(file_id: str, user=Depends(require_workspace_admin
         raise HTTPException(404, 'Document not found.')
     await blob.delete(owner, row['customer_id'], row['item_id'])
     await db.execute('DELETE FROM billing_service_files WHERE owner_id=? AND id=?', (owner, file_id))
+    from services.billing_mail_import import released
+    await released(db, owner, 'service_file', [file_id])
     await ledger.audit(db, owner, user['user_id'], 'service_file', file_id, 'delete', {'filename': row['filename'], 'service_id': row['service_id']}, {})
     await db.commit()
     return {'deleted': True}

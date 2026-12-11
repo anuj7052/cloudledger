@@ -568,6 +568,12 @@ async def process_attachment(db, owner, graph, message, att, internal, state, cu
     stored = await archive(owner, customer['id'], graph, message, filename, content, state)
     state['stored'], state['internal'] = stored, internal
     await enrich_customer(db, owner, customer, message, text, internal)
+    new_customer = any(c['type'] == 'customer' for c in created)
+    if not (state.get('auto_approve') and how.startswith(SURE_MATCH) and not new_customer):
+        # Waits in the inbox. Nothing is filed (no bill, PO or quotation) until you approve it.
+        detail = (f"New customer “{customer['name']}” created. " if new_customer else '') + f'Matched by {how}. Choose the type and Approve to file it, or Reject.'
+        await record(db, owner, message, att['id'], kind, 'review', customer['id'], f"{LABELS[kind]} for {customer['name']}: {filename}", detail, filename, {**fields, 'stored': stored}, created)
+        return 'review'
     result = await apply(db, owner, message, kind, filename, content, text, fields, customer, how, state, created)
     if result is None:
         await record(db, owner, message, att['id'], kind, 'skipped', customer['id'], f'{LABELS[kind]} {filename}', 'Already recorded (same invoice number).', filename, {'stored': stored}, created)
@@ -576,10 +582,8 @@ async def process_attachment(db, owner, graph, message, att, internal, state, cu
     fields = {**fields, 'stored': stored}
     if any(c['type'] == 'customer' for c in created):
         detail = f"New customer “{customer['name']}” created. " + detail
-    status = 'review'
-    if state.get('auto_approve') and how.startswith(SURE_MATCH) and not any(c['type'] == 'customer' for c in created):
-        status = 'approved'
-        detail += ' Filed automatically.'
+    status = 'approved'
+    detail += ' Filed automatically.'
     await record(db, owner, message, att['id'], kind, status, customer['id'], title, detail, filename, fields, created)
     return status
 
@@ -752,6 +756,31 @@ async def file_as(db, owner, item, kind, customer):
     for c in created:
         await ledger.audit(db, owner, ACTOR, c['type'] if c['type'] != 'service_fields' else 'service', c['id'], 'filed', {}, {'mail_item': item['id'], 'as': kind})
     return status
+
+
+FILED = ('service', 'service_file', 'quote', 'document', 'entry')
+WHERE = {'service': 'Services & POs', 'service_file': 'Services & POs', 'quote': 'Quotations', 'document': 'Bills & uploads', 'entry': 'Monthly billing'}
+
+
+async def released(db, owner, kind, ids):
+    """Something filed from mail was deleted elsewhere (a PO, its file, a quotation, a
+    bill): its mail item goes back to Rejected so it can be approved again later.
+    The mail's own saved copy is kept."""
+    ids = [i for i in ids if i]
+    for key in ids:
+        async with db.execute("SELECT id,status,created,detail FROM billing_mail_items WHERE owner_id=? AND status IN ('review','approved','saved') AND created LIKE ?", (owner, f'%{key}%')) as cur:
+            rows = [dict(r) for r in await cur.fetchall()]
+        for row in rows:
+            created = json.loads(row['created'] or '[]')
+            left = [c for c in created if not (c.get('type') == kind and c.get('id') == key)]
+            if len(left) == len(created):
+                continue
+            if any(c.get('type') in FILED for c in left):
+                await db.execute('UPDATE billing_mail_items SET created=? WHERE owner_id=? AND id=?', (json.dumps(left), owner, row['id']))
+                continue
+            detail = f"Deleted from {WHERE[kind]}. Back in Rejected: choose the type and Approve to file it again."
+            await db.execute("UPDATE billing_mail_items SET status='undone',created='[]',detail=? WHERE owner_id=? AND id=?", (detail, owner, row['id']))
+            await ledger.audit(db, owner, ACTOR, 'mail_item', row['id'], 'released', {'status': row['status']}, {'status': 'undone', 'deleted': kind})
 
 
 async def undo(db, owner, item):

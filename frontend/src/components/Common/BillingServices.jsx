@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
-import { CalendarCheck, ChevronDown, ChevronRight, CloudDownload, Download, ExternalLink, Eye, FileText, Folder, Layers, Loader2, MessageSquare, Paperclip, Pencil, Plus, Receipt, ScanText, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { CalendarCheck, ChevronDown, ChevronRight, CloudDownload, Download, ExternalLink, Eye, FileText, Folder, Layers, Loader2, MessageSquare, Paperclip, FileSpreadsheet, Pencil, Plus, Receipt, ScanText, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import Modal from './Modal';
 import FilePreviewDialog from './FilePreview';
 import * as api from '../../api/client';
@@ -164,8 +164,26 @@ function ServiceForm({ initial, customerId, subscriptions, onSave, onCancel, bus
   );
 }
 
-function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted, customerName = '', poSource = false, quotes = [], entries = [], documents = [] }) {
-  const [tab, setTab] = useState('docs');
+function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted, customerName = '', poSource = false, quotes = [], entries = [], documents = [], customerId = '', provider = 'azure_blob', onDataChanged }) {
+  const [tab, setTab] = useState('po');
+  const quoteRef = useRef(null);
+  const billRef = useRef(null);
+  const [billKind, setBillKind] = useState('customer');
+  const [billMonth, setBillMonth] = useState(new Date().toISOString().slice(0, 7));
+  const addQuote = file => act(async () => {
+    const q = await api.createQuote(customerId, { title: file.name.replace(/\.[^.]+$/, '').slice(0, 200) || 'Quotation', status: 'received', service_id: service.id });
+    await api.uploadQuoteFile(q.id, file);
+    if (quoteRef.current) quoteRef.current.value = '';
+    await onDataChanged?.();
+  }, 'Quotation added to this PO');
+  const addBill = file => act(async () => {
+    const form = new FormData(); form.append('file', file); form.append('kind', billKind); form.append('period', billMonth);
+    const r = await api.uploadBillingDocument(customerId, form, provider);
+    const entry = entries.find(e => e.workload_id === service.workload_id && e.period === billMonth && !e.archived);
+    if (entry && r?.document?.id && !(entry.proof_documents || []).includes(r.document.id)) await api.updateBillingEntryMeta(entry.id, { proof_documents: [...(entry.proof_documents || []), r.document.id] });
+    if (billRef.current) billRef.current.value = '';
+    await onDataChanged?.();
+  }, 'Bill uploaded to Bills & uploads');
   const [previewOther, setPreviewOther] = useState(null);
   const myQuotes = quotes.filter(q => q.service_id === service.id);
   const from = (service.activated_on || '').slice(0, 7);
@@ -176,11 +194,15 @@ function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted, 
   const [note, setNote] = useState('');
   const [previewFile, setPreviewFile] = useState(null);
   const [busy, setBusy] = useState(false);
-  const fileRef = useRef(null);
   const [status, statusClass] = STATUS[service.status] || STATUS.active;
   const act = async (fn, ok) => { setBusy(true); try { await fn(); if (ok) toast.success(ok); await onChanged(); } catch (e) { toast.error(errorMessage(e)); } finally { setBusy(false); } };
-  const upload = files => act(async () => { for (const f of files) await api.uploadBillingServiceFile(service.id, kind, f); if (fileRef.current) fileRef.current.value = ''; }, files.length > 1 ? `${files.length} documents uploaded` : 'Document uploaded');
+  const upload = (files, as = kind) => act(async () => { for (const f of files) await api.uploadBillingServiceFile(service.id, as, f); }, files.length > 1 ? `${files.length} documents uploaded` : 'Document uploaded');
   const viewable = () => true;
+  const filesBlock = (kinds, list, empty) => <>
+          {canEdit && <div className="mt-2 flex flex-wrap items-center gap-2">{kinds.length > 1 && <select aria-label="Document type" value={kinds.includes(kind) ? kind : kinds[0]} onChange={e => setKind(e.target.value)} className="h-9 rounded-lg border border-slate-700 bg-slate-950 px-2 text-sm text-slate-200">{kinds.map(k => <option key={k} value={k}>{KINDS[k]}</option>)}</select>}<label className={`${ghost} cursor-pointer ${busy ? 'pointer-events-none opacity-50' : ''}`}><input type="file" multiple className="hidden" disabled={busy} onChange={e => { const list = [...(e.target.files || [])]; e.target.value = ''; if (list.length) upload(list, kinds.includes(kind) ? kind : kinds[0]); }} />{busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}{kinds.length === 1 ? `Upload ${KINDS[kinds[0]]}` : 'Upload'}</label>{poSource && <button type="button" className={ghost} disabled={busy} onClick={() => setFromSp(true)}><CloudDownload size={14} />From SharePoint</button>}</div>}
+          {fromSp && <SharePointPicker customerName={customerName} kindLabel={KINDS[kinds.includes(kind) ? kind : kinds[0]].split(' ')[0]} onClose={() => setFromSp(false)} onPick={f => { setFromSp(false); upload([f], kinds.includes(kind) ? kind : kinds[0]); }} />}
+          {!list.length ? <p className="mt-3 text-xs text-slate-500">{empty}</p> : <ul className="mt-2 divide-y divide-slate-800 rounded-lg border border-slate-800">{list.map(f => <li key={f.id} className="flex items-center gap-2 px-3 py-2 text-sm"><FileText size={15} className="shrink-0 text-[#ea580c]" /><span className="rounded bg-[#ffedd5] px-1.5 text-[11px] font-medium text-[#9a3412]">{KINDS[f.kind] || f.kind}</span><span className="min-w-0 flex-1 truncate text-slate-200" title={f.filename}>{f.filename}</span><span className="hidden text-xs text-slate-500 sm:inline">{size(f.size)} · {when(f.created_at)}</span>{viewable(f) && <button type="button" aria-label={`View ${f.filename}`} title="View" onClick={() => view(f)} className="rounded p-1 text-slate-500 hover:text-[#c2410c]"><Eye size={14} /></button>}<button type="button" aria-label={`Download ${f.filename}`} onClick={() => download(f)} className="rounded p-1 text-slate-500 hover:text-[#c2410c]"><Download size={14} /></button>{canEdit && <button type="button" aria-label={`Delete ${f.filename}`} onClick={() => window.confirm(`Delete ${f.filename}?`) && act(() => api.deleteBillingServiceFile(f.id), 'Document deleted')} className="rounded p-1 text-slate-500 hover:text-red-400"><X size={14} /></button>}</li>)}</ul>}
+  </>;
   const view = f => setPreviewFile(f);
   const download = async f => { try { const blob = await api.downloadBillingServiceFile(f.id); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = f.filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); } catch (e) { toast.error(errorMessage(e)); } };
   const missing = [!service.po_number && 'PO', !service.files.some(f => f.kind === 'po') && 'PO document'].filter(Boolean);
@@ -200,23 +222,28 @@ function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted, 
       <div className="mt-5 grid items-start gap-4 md:grid-cols-[11rem_minmax(0,1fr)]">
         <nav role="tablist" aria-orientation="vertical" aria-label="Service records" className="flex gap-1 overflow-x-auto rounded-xl border border-slate-800 bg-slate-900 p-1.5 md:block md:space-y-0.5">
           <p className="hidden px-2.5 pb-1.5 pt-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:block">This PO</p>
-          {[['docs', 'Documents', service.files.length, Paperclip], ['quotes', 'Quotations', myQuotes.length, FileText], ['bills', 'Monthly bills', myBills.length, Receipt], ['notes', 'Notes', service.notes.length, MessageSquare]].map(([k, label, n, Icon]) => (
+          {[['po', 'PO files', service.files.filter(f => f.kind !== 'boq').length, Paperclip], ['boq', 'BOQ', service.files.filter(f => f.kind === 'boq').length, FileSpreadsheet], ['quotes', 'Quotations', myQuotes.length, FileText], ['bills', 'Bills', myBills.length, Receipt], ['notes', 'Notes', service.notes.length, MessageSquare]].map(([k, label, n, Icon]) => (
             <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`flex w-full shrink-0 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition ${tab === k ? 'bg-[#ffedd5] font-semibold text-[#9a3412]' : 'text-slate-300 hover:bg-slate-800'}`}><Icon size={14} className="shrink-0" /><span className="flex-1 truncate">{label}</span><span className={`rounded-full px-1.5 text-[11px] tabular-nums ${tab === k ? 'bg-white/60' : 'bg-slate-800 text-slate-400'}`}>{n}</span></button>
           ))}
         </nav>
         <div className="min-w-0">
-          {tab === 'docs' && <>
-          {canEdit && <div className="mt-2 flex flex-wrap items-center gap-2"><select aria-label="Document type" value={kind} onChange={e => setKind(e.target.value)} className="h-9 rounded-lg border border-slate-700 bg-slate-950 px-2 text-sm text-slate-200">{Object.entries(KINDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select><input ref={fileRef} type="file" multiple className="hidden" onChange={e => e.target.files?.length && upload([...e.target.files])} /><button type="button" className={ghost} disabled={busy} onClick={() => fileRef.current?.click()}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}Upload</button>{poSource && <button type="button" className={ghost} disabled={busy} onClick={() => setFromSp(true)}><CloudDownload size={14} />From SharePoint</button>}</div>}
-          {fromSp && <SharePointPicker customerName={customerName} kindLabel={KINDS[kind].split(' ')[0]} onClose={() => setFromSp(false)} onPick={f => { setFromSp(false); upload([f]); }} />}
-          {!service.files.length ? <p className="mt-2 text-xs text-slate-500">No documents yet. Upload the PO, BOQ or approval email as proof.</p> : <ul className="mt-2 divide-y divide-slate-800 rounded-lg border border-slate-800">{service.files.map(f => <li key={f.id} className="flex items-center gap-2 px-3 py-2 text-sm"><FileText size={15} className="shrink-0 text-[#ea580c]" /><span className="rounded bg-[#ffedd5] px-1.5 text-[11px] font-medium text-[#9a3412]">{KINDS[f.kind] || f.kind}</span><span className="min-w-0 flex-1 truncate text-slate-200" title={f.filename}>{f.filename}</span><span className="hidden text-xs text-slate-500 sm:inline">{size(f.size)} · {when(f.created_at)}</span>{viewable(f) && <button type="button" aria-label={`View ${f.filename}`} title="View" onClick={() => view(f)} className="rounded p-1 text-slate-500 hover:text-[#c2410c]"><Eye size={14} /></button>}<button type="button" aria-label={`Download ${f.filename}`} onClick={() => download(f)} className="rounded p-1 text-slate-500 hover:text-[#c2410c]"><Download size={14} /></button>{canEdit && <button type="button" aria-label={`Delete ${f.filename}`} onClick={() => window.confirm(`Delete ${f.filename}?`) && act(() => api.deleteBillingServiceFile(f.id), 'Document deleted')} className="rounded p-1 text-slate-500 hover:text-red-400"><X size={14} /></button>}</li>)}</ul>}
-        </>}
-          {tab === 'quotes' && (!myQuotes.length ? <p className="text-xs text-slate-500">No quotation linked to this service. Link one from the Quotations tab (Convert / Link to service).</p> : <ul className="divide-y divide-slate-800 rounded-lg border border-slate-800">{myQuotes.map(q => (
+          {tab === 'po' && filesBlock(['po', 'approval', 'proof', 'other'], service.files.filter(f => f.kind !== 'boq'), 'No PO yet. Upload the PO, the approval mail or other proof.')}
+          {tab === 'boq' && filesBlock(['boq'], service.files.filter(f => f.kind === 'boq'), 'No BOQ yet. Upload the BOQ for this PO.')}
+          {tab === 'quotes' && canEdit && <div className="mb-2 flex flex-wrap items-center gap-2"><input ref={quoteRef} type="file" className="hidden" onChange={e => e.target.files?.[0] && addQuote(e.target.files[0])} /><button type="button" className={ghost} disabled={busy} onClick={() => quoteRef.current?.click()}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}Upload quotation</button><span className="text-[11px] text-slate-500">Added to Quotations and linked to this PO.</span></div>}
+          {tab === 'quotes' && (!myQuotes.length ? <p className="text-xs text-slate-500">No quotation linked to this PO yet.</p> : <ul className="divide-y divide-slate-800 rounded-lg border border-slate-800">{myQuotes.map(q => (
             <li key={q.id} className="flex flex-wrap items-center gap-3 px-3 py-2">
               <FileText size={15} className="shrink-0 text-[#ea580c]" />
               <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium text-slate-100">{q.title || q.number || 'Quotation'}</span><span className="block truncate text-[11px] text-slate-500">{[q.number, day(q.quote_date), q.status].filter(v => v && v !== '—').join(' · ')}</span></span>
               <span className="text-sm tabular-nums text-slate-200">{money(q.amount, q.currency)}</span>
               {q.file_path && <button type="button" title="View" aria-label={`View ${q.file_name || 'quotation'}`} onClick={() => setPreviewOther({ name: q.file_name || 'Quotation', key: `q:${q.id}`, load: inline => api.downloadQuoteFile(q.id, inline) })} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"><Eye size={15} /></button>}
             </li>))}</ul>)}
+          {tab === 'bills' && canEdit && <div className="mb-2 flex flex-wrap items-center gap-2">
+            <select aria-label="Bill type" value={billKind} onChange={e => setBillKind(e.target.value)} className="h-9 rounded-lg border border-slate-700 bg-slate-950 px-2 text-sm text-slate-200"><option value="customer">Customer invoice</option><option value="distributor">Distributor invoice</option><option value="azure_usage">Azure usage bill</option></select>
+            <input type="month" aria-label="Billing month" value={billMonth} onChange={e => setBillMonth(e.target.value)} className="h-9 rounded-lg border border-slate-700 bg-slate-950 px-2 text-sm text-slate-200" />
+            <input ref={billRef} type="file" accept=".pdf,.png,.jpg,.jpeg,.xlsx,.csv" className="hidden" onChange={e => e.target.files?.[0] && addBill(e.target.files[0])} />
+            <button type="button" className={ghost} disabled={busy || !billMonth} onClick={() => billRef.current?.click()}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}Upload bill</button>
+            <span className="w-full text-[11px] text-slate-500">Goes to Bills &amp; uploads for that month and is linked as proof to this subscription’s monthly bill. Amounts are entered when you check it.</span>
+          </div>}
           {tab === 'bills' && (!myBills.length ? <p className="text-xs text-slate-500">No monthly bill for this subscription{service.activated_on ? ` since ${day(service.activated_on)}` : ''} yet.</p> : <>
             <p className="mb-2 text-[11px] text-slate-500">Monthly billing of the subscription “{subName}”{service.activated_on ? ` since ${day(service.activated_on)}` : ''}. Bills are per subscription, so every service on it shares them.</p>
             <div className="overflow-x-auto rounded-lg border border-slate-800"><table className="w-full min-w-[34rem] text-xs">
@@ -247,6 +274,9 @@ function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted, 
 export default function BillingServices({ customerId, customerName = '', canEdit }) {
   const [ledger, setLedger] = useState(null);
   const [quotes, setQuotes] = useState([]);
+  const [provider, setProvider] = useState('azure_blob');
+  useEffect(() => { api.getBillingConnection().then(d => setProvider(d?.connection?.provider || 'azure_blob')).catch(() => {}); }, []);
+  const reloadAll = async () => { const [l, q] = await Promise.all([api.getBillingLedger(customerId), api.listQuotes(customerId)]); setLedger(l); setQuotes(q.items || []); await load(); };
   const [items, setItems] = useState(null);
   const [sub, setSub] = useState('');
   const [editing, setEditing] = useState(null);
@@ -338,7 +368,7 @@ export default function BillingServices({ customerId, customerName = '', canEdit
                       <span className="hidden sm:block"><span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${cls}`}>{label}</span></span>
                       <span className="flex flex-wrap items-center justify-end gap-2 text-xs text-slate-500">{gaps.length > 0 && <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-600">Missing {gaps.join(', ')}</span>}<span className="inline-flex items-center gap-0.5"><Paperclip size={12} />{x.files.length}</span><span className="inline-flex items-center gap-0.5"><MessageSquare size={12} />{x.notes.length}</span><ChevronDown size={16} className={`transition ${expanded ? 'rotate-180' : ''}`} /></span>
                     </button>
-                    {expanded && <div className="border-t border-slate-800"><ServiceCard service={x} quotes={quotes} entries={ledger.entries || []} documents={ledger.documents || []} subName={subName(x.workload_id)} canEdit={canEdit} customerName={customerName} poSource={poSource} onChanged={load} onEdit={() => setEditing(x)} onDeleted={() => { setItems(list => list.filter(i => i.id !== x.id)); setOpen(''); }} /></div>}
+                    {expanded && <div className="border-t border-slate-800"><ServiceCard service={x} customerId={customerId} provider={provider} onDataChanged={reloadAll} quotes={quotes} entries={ledger.entries || []} documents={ledger.documents || []} subName={subName(x.workload_id)} canEdit={canEdit} customerName={customerName} poSource={poSource} onChanged={load} onEdit={() => setEditing(x)} onDeleted={() => { setItems(list => list.filter(i => i.id !== x.id)); setOpen(''); }} /></div>}
                   </li>
                 );
               })}

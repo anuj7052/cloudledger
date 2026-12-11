@@ -47,6 +47,15 @@ async def test_approve_files_bill_reject_takes_it_out_remove_deletes_file(db, mo
     async def fake_delete(owner, customer, path):
         deleted.append(path)
     monkeypatch.setattr(mail_routes.blob, 'delete', fake_delete)
+    from services import billing_mail_import as importer
+
+    async def fake_download(owner, customer, path):
+        return b'%PDF-1.4 invoice'
+
+    async def fake_read(kind, content, ext, filename='', ocr=None):
+        return 'Invoice INV-9', {'invoice_number': 'INV-9', 'net_amount': '100'}
+    monkeypatch.setattr(importer.blob, 'download', fake_download)
+    monkeypatch.setattr(importer, 'read_document', fake_read)
     c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme'), USER, db)
     stored = [{'name': 'inv.pdf', 'path': f'workspace-1/customer-{c["id"]}/mail/x/inv.pdf'}, {'name': 'message.eml', 'path': f'workspace-1/customer-{c["id"]}/mail/x/message.eml'}]
     for item, doc in (('i1', 'd1'), ('i2', 'd2')):
@@ -57,9 +66,11 @@ async def test_approve_files_bill_reject_takes_it_out_remove_deletes_file(db, mo
     await db.commit()
     await mail_routes.approve('i1', USER, db)
     # Approving files it under Bills & uploads; only a person confirms amounts.
-    assert (await ledger.one(db, "SELECT status FROM billing_documents WHERE id='d1'", ()))['status'] == 'needs_review'
+    filed = json.loads((await ledger.one(db, "SELECT created FROM billing_mail_items WHERE id='i1'", ()))['created'])
+    doc = next(x['id'] for x in filed if x['type'] == 'document')
+    assert (await ledger.one(db, 'SELECT status,net_amount FROM billing_documents WHERE id=?', (doc,))) == {'status': 'needs_review', 'net_amount': None}
     await mail_routes.undo('i1', USER, db)
-    assert await ledger.one(db, "SELECT id FROM billing_documents WHERE id='d1'", ()) is None
+    assert await ledger.one(db, 'SELECT id FROM billing_documents WHERE id=?', (doc,)) is None
     with pytest.raises(HTTPException):
         await mail_routes.remove('i2', OTHER, db)
     await mail_routes.remove('i2', USER, db)
@@ -197,3 +208,59 @@ async def test_approve_filed_item_again_changes_nothing(db):  # noqa: F811
     await db.commit()
     out = await mail_routes.file_item('k1', mail_routes.FileInput(kind='po'), USER, db)
     assert out['status'] == 'approved' and out['created'] == [{'type': 'service', 'id': 's-x'}]
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_filed_record_puts_mail_back_in_rejected(db, monkeypatch):  # noqa: F811
+    from routers import billing as bills, billing_quotes as quotes
+
+    async def nothing(*a, **k):
+        return None
+    monkeypatch.setattr(bills.blob, 'delete', nothing)
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme'), USER, db)
+    await db.execute("INSERT INTO billing_documents(id,owner_id,customer_id,kind,period,filename,sha256,drive_id,item_id,web_url,uploaded_by,extraction,extraction_message,invoice_number,currency,net_amount) "
+                     "VALUES('d1',1,?,'customer','2026-11','inv.pdf','x','azure-blob','p','','mail-import','{}','','','',NULL)", (c['id'],))
+    await db.execute("INSERT INTO billing_quotes(id,owner_id,customer_id,number,created_by) VALUES('q1',1,?,'Q-1','mail-import')", (c['id'],))
+    for key, made in (('b1', [{'type': 'document', 'id': 'd1'}]), ('b2', [{'type': 'customer', 'id': 'cx'}, {'type': 'quote', 'id': 'q1'}])):
+        await db.execute("INSERT INTO billing_mail_items(id,owner_id,message_id,part_id,kind,status,customer_id,title,detail,filename,fields,created) VALUES(?,1,?,'a','invoice','approved',?,'x','','f.pdf','{}',?)",
+                         (key, key, c['id'], json.dumps(made)))
+    await db.commit()
+    await bills.delete_document('d1', USER, db)
+    await quotes.delete_quote('q1', USER, db)
+    for key in ('b1', 'b2'):
+        row = await ledger.one(db, 'SELECT status,created,detail FROM billing_mail_items WHERE id=?', (key,))
+        assert row['status'] == 'undone' and row['created'] == '[]' and 'Back in Rejected' in row['detail']
+
+
+@pytest.mark.asyncio
+async def test_read_bill_again_only_changes_suggestions(db, monkeypatch):  # noqa: F811
+    from routers import billing as bills
+
+    async def fake_download(owner, customer, path):
+        return b'%PDF'
+
+    async def fake_extract(content, ext, ocr=None):
+        return {'method': 'ocr', 'suggestions': {'invoice_number': 'INV-5', 'net_amount': '100.00', 'tax_amount': '18.00', 'total_amount': '118.00'}}, 'Read.'
+    monkeypatch.setattr(bills.blob, 'download', fake_download)
+    monkeypatch.setattr(bills.invoices, 'extract_invoice', fake_extract)
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme'), USER, db)
+    await db.execute("INSERT INTO billing_documents(id,owner_id,customer_id,kind,period,filename,sha256,drive_id,item_id,web_url,uploaded_by,extraction,extraction_message,invoice_number,currency,net_amount) "
+                     "VALUES('d1',1,?,'customer','2026-11','inv.pdf','x','azure-blob','p','','one','{}','','','',NULL)", (c['id'],))
+    await db.commit()
+    out = await bills.read_document_again('d1', USER, db)
+    assert out['extraction']['suggestions']['tax_amount'] == '18.00' and out['net_amount'] is None
+    with pytest.raises(HTTPException):
+        await bills.read_document_again('d1', OTHER, db)
+
+
+@pytest.mark.asyncio
+async def test_quote_linked_to_po_on_create(db):  # noqa: F811
+    from routers import billing_quotes as quotes, billing_ledger as lr, billing_services as svc
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme'), USER, db)
+    other = await customer_routes.create_customer(customer_routes.CustomerInput(name='Beta'), USER, db)
+    w = await lr.create_workload(c['id'], lr.WorkloadInput(name='Prod'), USER, db)
+    s = await svc.create_service(c['id'], svc.ServiceInput(workload_id=w['id'], name='VM'), USER, db)
+    q = await quotes.create_quote(c['id'], quotes.QuoteInput(title='VM quote', service_id=s['id']), USER, db)
+    assert q['service_id'] == s['id']
+    with pytest.raises(HTTPException):
+        await quotes.create_quote(other['id'], quotes.QuoteInput(title='x', service_id=s['id']), USER, db)

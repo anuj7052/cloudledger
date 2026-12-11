@@ -54,7 +54,10 @@ def store(monkeypatch):
         blobs.pop(path, None)
 
     monkeypatch.setattr(importer.blob, 'upload', upload)
+    async def download(owner, customer, path):
+        return blobs[path]
     monkeypatch.setattr(importer.blob, 'delete', delete)
+    monkeypatch.setattr(importer.blob, 'download', download)
     return blobs
 
 
@@ -97,23 +100,17 @@ async def test_run_creates_customer_po_boq_bill_and_approval_then_undo(db, store
                ('m4', 'a4'): ('Purchase Order 88.pdf', b'%PDF-zl'), ('m5', 'a5'): ('po.pdf', b'%PDF-x')})
     await db.execute("INSERT INTO billing_mail_sync(owner_id,mailbox,auto_approve) VALUES(1,'anuj@foetron.com',0)")
     result = await importer.run(db, 1, graph)
-    assert (result['review'], result['unmatched']) == (5, 1) and result['mailbox'] == 'anuj@foetron.com'
+    assert (result['review'], result['unmatched']) == (4, 1) and result['mailbox'] == 'anuj@foetron.com'
 
-    services = (await service_routes.list_services(existing['id'], USER, db))['items']
-    assert len(services) == 1
-    po = services[0]
-    assert (po['po_number'], po['monthly_cost'], po['workload_id'], po['boq_ref']) == ('4500012345', '25000', work['id'], 'BOQ v3')
-    assert sorted(f['kind'] for f in po['files']) == ['approval', 'boq', 'po']
-
-    # A mailed bill never writes to Monthly billing.
-    entries = (await ledger_routes.ledger.customer_ledger(db, 1, existing['id']))['entries']
-    assert not any(e['invoice_number'] == 'INV-106' or (e.get('notes') or '').startswith('Imported from') for e in entries)
+    # Nothing is filed before you approve: no PO, no bill.
+    assert (await service_routes.list_services(existing['id'], USER, db))['items'] == []
+    assert await importer.ledger.one(db, 'SELECT id FROM billing_documents WHERE owner_id=1', ()) is None
 
     zenith = next(c for c in (await customer_routes.customers(USER, db))['items'] if c['name'] == 'Zenith Labs Pvt Ltd')
     assert (zenith['contact_email'], zenith['gstin']) == ('buyer@zenithlabs.io', '27AAACZ1234B1Z9')
 
     listed = await routes.list_items('', '', USER, db)
-    assert listed['counts'] == {'review': 5, 'unmatched': 1} and listed['sync']['mailbox'] == 'anuj@foetron.com'
+    assert listed['counts'] == {'review': 4, 'unmatched': 1} and listed['sync']['mailbox'] == 'anuj@foetron.com'
 
     # Originals kept: every item has its attachment and the mail (.eml) in storage.
     bill = next(i for i in listed['items'] if i['kind'] == 'invoice')
@@ -122,22 +119,33 @@ async def test_run_creates_customer_po_boq_bill_and_approval_then_undo(db, store
     assert bill['fields']['stored'][0]['path'].startswith(f"workspace-1/customer-{existing['id']}/mail/2026-11-10-")
     unmatched = next(i for i in listed['items'] if i['status'] == 'unmatched')
     assert unmatched['fields']['stored'][0]['path'].startswith('workspace-1/customer-unassigned/mail/')
+
+    # Approve: the PO goes to Services & POs, the BOQ joins it, the bill goes to Bills & uploads.
+    for name in ('PO_4500012345.pdf', 'BOQ v3.xlsx', 'Tax Invoice INV-106.pdf'):
+        item = next(i for i in listed['items'] if i['filename'] == name)
+        assert (await routes.approve(item['id'], USER, db))['status'] == 'approved'
+    services = (await service_routes.list_services(existing['id'], USER, db))['items']
+    assert len(services) == 1
+    po = services[0]
+    assert (po['po_number'], po['monthly_cost'], po['workload_id'], po['boq_ref']) == ('4500012345', '25000', work['id'], 'BOQ v3')
+    assert sorted(f['kind'] for f in po['files']) == ['boq', 'po']
+    entries = (await ledger_routes.ledger.customer_ledger(db, 1, existing['id']))['entries']
+    assert not any(e['invoice_number'] == 'INV-106' for e in entries)  # Monthly billing untouched
     doc = await importer.ledger.one(db, 'SELECT * FROM billing_documents WHERE owner_id=1 AND customer_id=?', (existing['id'],))
-    assert (doc['invoice_number'], doc['net_amount'], doc['status'], doc['drive_id'], doc['item_id']) == ('', None, 'needs_review', 'azure-blob', bill['fields']['stored'][0]['path'])
+    assert (doc['invoice_number'], doc['net_amount'], doc['status'], doc['drive_id']) == ('', None, 'needs_review', 'azure-blob')
     assert json.loads(doc['extraction'])['suggestions']['invoice_number'] == 'INV-106'  # shown as a suggestion only
 
-    # Second run imports nothing new.
+    # Second run: the approval mail now finds its PO and waits for you; nothing else is new.
     again = await importer.run(db, 1, graph)
-    assert again['review'] == 0 and again['unmatched'] == 0
+    assert again['review'] == 1 and again['unmatched'] == 0
+    approval = next(i for i in (await routes.list_items('review', '', USER, db))['items'] if i['kind'] == 'approval')
+    assert (await routes.approve(approval['id'], USER, db))['status'] == 'approved'
+    assert 'approval' in [f['kind'] for f in (await service_routes.list_services(existing['id'], USER, db))['items'][0]['files']]
 
-    # Approving a bill files it, still without touching Monthly billing; undoing the new customer's PO removes the customer too.
-    bill_item = next(i for i in listed['items'] if i['kind'] == 'invoice')
-    before = len((await ledger_routes.ledger.customer_ledger(db, 1, existing['id']))['entries'])
-    assert (await routes.approve(bill_item['id'], USER, db))['status'] == 'approved'
-    assert len((await ledger_routes.ledger.customer_ledger(db, 1, existing['id']))['entries']) == before
+    # Rejecting the new customer's PO removes the customer it made too.
     zl_item = next(i for i in listed['items'] if i['customer_id'] == zenith['id'])
     undone = await routes.undo(zl_item['id'], USER, db)
-    assert {'service', 'workload', 'customer'} <= set(undone['removed'])
+    assert 'customer' in undone['removed']
     assert not any(c['name'].startswith('Zenith') for c in (await customer_routes.customers(USER, db))['items'])
 
     # Unmatched PO from a gmail sender: user picks the customer.

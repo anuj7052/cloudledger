@@ -273,10 +273,34 @@ async def delete_document(document_id: str, user=Depends(require_workspace_admin
             if exc.status_code not in (404, 409):
                 raise
     await db.execute("DELETE FROM billing_documents WHERE id=? AND owner_id=?", (document_id, owner))
+    from services.billing_mail_import import released
+    await released(db, owner, 'document', [document_id])
     await ledger.audit(db, owner, user["user_id"], "document", document_id, "delete",
                        {k: row.get(k) for k in ("customer_id", "kind", "period", "filename", "invoice_number", "currency", "net_amount", "status")}, {})
     await db.commit()
     return {"deleted": True}
+
+
+@router.post("/documents/{document_id}/read")
+async def read_document_again(document_id: str, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    """Read the bill's file again (with OCR when set up). Only the suggestions shown
+    while checking it change; the saved amounts never do."""
+    owner = user["account_id"]
+    row = await one(db, "SELECT * FROM billing_documents WHERE id=? AND owner_id=?", (document_id, owner))
+    if not row:
+        raise HTTPException(404, "Bill not found.")
+    if row["drive_id"] != "azure-blob" or not row["item_id"]:
+        raise HTTPException(409, "This bill's file is not in app storage, so it cannot be read again.")
+    content = await blob.download(owner, row["customer_id"], row["item_id"])
+    extension = Path(row["filename"]).suffix.lower() or ".pdf"
+    try:
+        extracted, message = await asyncio.wait_for(invoices.extract_invoice(content, extension, await workspace_config.ocr(owner)), timeout=55)
+    except (TimeoutError, ValueError):
+        raise HTTPException(504, "Reading the file took too long. Enter the amounts by hand.") from None
+    old = json.loads(row["extraction"] or "{}")
+    await db.execute("UPDATE billing_documents SET extraction=?,extraction_message=? WHERE id=? AND owner_id=?", (json.dumps({**old, **extracted}), message, document_id, owner))
+    await db.commit()
+    return document_output(await one(db, "SELECT * FROM billing_documents WHERE id=? AND owner_id=?", (document_id, owner)))
 
 
 @router.post("/documents/{document_id}/exclude")

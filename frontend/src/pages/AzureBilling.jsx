@@ -36,22 +36,36 @@ function saveFile(blob, filename) {
 }
 
 function Review({ document, onSaved }) {
-  const suggestion = document.extraction?.suggestions || {};
-  const [form, setForm] = useState({ invoice_number: document.invoice_number || suggestion.invoice_number || '', period: document.period, currency: document.currency || suggestion.currency || '', net_amount: document.net_amount ?? '', tax_amount: document.tax_amount ?? '' });
-  const read = [['total_amount', 'Total'], ['net_amount', 'Before tax'], ['tax_amount', 'Tax']].filter(([k]) => suggestion[k] != null && suggestion[k] !== '');
-  const use = (k, v) => setForm(f => (k === 'total_amount' ? { ...f, net_amount: suggestion.tax_amount ? String(Number(v) - Number(suggestion.tax_amount)) : v, tax_amount: suggestion.tax_amount || f.tax_amount || '0' } : { ...f, [k]: v }));
+  const [suggestion, setSuggestion] = useState(document.extraction?.suggestions || {});
+  const [form, setForm] = useState({ invoice_number: document.invoice_number || '', period: document.period, currency: document.currency || '', net_amount: document.net_amount ?? '', tax_amount: document.tax_amount ?? '' });
   const [busy, setBusy] = useState(false);
+  const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
+  // What the file says, with the missing piece worked out: before tax = total - tax, tax = total - before tax.
+  const num = v => (v == null || v === '' || Number.isNaN(Number(v)) ? null : Number(v));
+  const total = num(suggestion.total_amount);
+  const net = num(suggestion.net_amount) ?? (total != null && num(suggestion.tax_amount) != null ? total - num(suggestion.tax_amount) : null);
+  const tax = num(suggestion.tax_amount) ?? (total != null && net != null && total >= net ? total - net : null);
+  const cur = suggestion.currency || document.currency || 'INR';
+  const fixed = v => (v == null ? '' : v.toFixed(2));
+  const found = [['invoice_number', 'Invoice no.', suggestion.invoice_number], ['net_amount', 'Before tax', net], ['tax_amount', 'Tax', tax], ['total_amount', 'Total', total]].filter(([, , v]) => v != null && v !== '');
+  const fillAll = () => setForm(f => ({ ...f, invoice_number: suggestion.invoice_number || f.invoice_number, currency: suggestion.currency || f.currency || 'INR', net_amount: net != null ? fixed(net) : f.net_amount, tax_amount: tax != null ? fixed(tax) : (f.tax_amount || '0') }));
+  const readAgain = async () => { setReading(true); setError(''); try { const d = await api.readBillingDocumentAgain(document.id); setSuggestion(d.extraction?.suggestions || {}); } catch (err) { setError(errorMessage(err)); } finally { setReading(false); } };
   return <form className="space-y-4" onSubmit={async e => {
     e.preventDefault(); setBusy(true); setError('');
     try { await api.reviewBillingDocument(document.id, form); onSaved(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   }}>
-    <p className="text-sm text-slate-300">Enter the amounts from the bill above, then approve. Credit notes use negative amounts.</p>
-    {read.length > 0 && <div className="flex flex-wrap items-center gap-2 rounded-lg border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-xs">
-      <span className="font-medium text-sky-700">Read from the file</span>
-      {read.map(([k, label]) => <button key={k} type="button" onClick={() => use(k, suggestion[k])} title={k === 'total_amount' ? 'Fill before-tax and tax from this total' : `Use as ${label.toLowerCase()}`} className={`rounded-full border px-2.5 py-1 tabular-nums ${k === 'total_amount' ? 'border-sky-500/60 font-semibold text-sky-800' : 'border-slate-700 text-slate-300'} hover:bg-sky-500/10`}>{label} {billingMoney(suggestion[k], suggestion.currency || document.currency || 'INR')} · Use</button>)}
-      <span className="w-full text-[11px] text-slate-500">Nothing is filled in by itself. Check against the PDF, then press Use or type the amount.</span>
-    </div>}
+    <div className="rounded-lg border border-sky-500/30 bg-sky-500/5 px-3 py-2.5 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold text-sky-700">Read from the file</span>
+        {found.length ? found.map(([k, label, v]) => <span key={k} className={`rounded-full border px-2.5 py-0.5 tabular-nums ${k === 'total_amount' ? 'border-sky-500/60 font-semibold text-sky-800' : 'border-slate-700 text-slate-300'}`}>{label} {k === 'invoice_number' ? v : billingMoney(v, cur)}</span>) : <span className="text-slate-500">Nothing read yet.</span>}
+        <span className="ml-auto flex gap-1.5">
+          {document.storage_provider === 'azure_blob' && <button type="button" onClick={readAgain} disabled={reading} className="rounded-md border border-slate-700 px-2.5 py-1 font-medium text-slate-300 hover:border-sky-500 disabled:opacity-50">{reading ? 'Reading…' : 'Read file again'}</button>}
+          {found.length > 0 && <button type="button" onClick={fillAll} className="rounded-md bg-sky-600 px-2.5 py-1 font-semibold text-white hover:bg-sky-700">Fill from file</button>}
+        </span>
+      </div>
+      <p className="mt-1.5 text-[11px] text-slate-500">Fill from file puts the invoice number, before-tax amount and tax in the form. Check them against the PDF before you approve; nothing is saved until you do.</p>
+    </div>
     <div className="grid gap-4 sm:grid-cols-2">{[['invoice_number', 'Invoice number', 'text'], ['period', 'Billing month', 'month'], ['currency', 'Currency, e.g. INR', 'text'], ['net_amount', 'Amount before tax', 'number'], ['tax_amount', 'Tax', 'number']].map(([key, label, type]) => <Field key={key} label={label} type={type} required={key !== 'invoice_number'} step={type === 'number' ? '.0001' : undefined} pattern={key === 'currency' ? '[A-Z]{3}' : undefined} value={form[key]} onChange={e => setForm({ ...form, [key]: key === 'currency' ? e.target.value.toUpperCase() : e.target.value })} />)}</div>
     {error && <BillingNotice error>{error}</BillingNotice>}<button className={primary} disabled={busy}>{busy ? 'Saving…' : 'Approve — amounts are right'}</button>
   </form>;

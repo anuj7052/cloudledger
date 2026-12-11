@@ -221,10 +221,13 @@ async def approve(item_id: str, user=Depends(require_workspace_admin), db=Depend
     item = await item_for(db, owner, item_id)
     if item['status'] != 'review':
         raise HTTPException(409, 'Only items waiting for review can be approved.')
-    await db.execute("UPDATE billing_mail_items SET status='approved',reviewed_by=?,reviewed_at=? WHERE owner_id=? AND id=?", (user.get('email') or user['user_id'], datetime.now(timezone.utc).isoformat(timespec='seconds'), owner, item_id))
-    await ledger.audit(db, owner, user['user_id'], 'mail_item', item_id, 'approve', {'status': 'review'}, {'status': 'approved'})
-    await db.commit()
-    return shaped(await item_for(db, owner, item_id))
+    if item['kind'] not in importer.FILE_AS:
+        # An approval mail is already kept with its PO; approving just confirms it.
+        await db.execute("UPDATE billing_mail_items SET status='approved',reviewed_by=?,reviewed_at=? WHERE owner_id=? AND id=?", (user.get('email') or user['user_id'], datetime.now(timezone.utc).isoformat(timespec='seconds'), owner, item_id))
+        await ledger.audit(db, owner, user['user_id'], 'mail_item', item_id, 'approve', {'status': 'review'}, {'status': 'approved'})
+        await db.commit()
+        return shaped(await item_for(db, owner, item_id))
+    return await file_item(item_id, FileInput(kind=item['kind']), user, db)
 
 
 @router.post('/mail-import/{item_id}/remove')
@@ -262,12 +265,13 @@ async def file_item(item_id: str, body: FileInput, user=Depends(require_workspac
     item = await item_for(db, owner, item_id)
     if item['status'] in ('removed', 'skipped'):
         raise HTTPException(409, 'This item was removed.')
+    if item['kind'] not in importer.FILE_AS and body.kind == 'document' and body.customer_id in ('', item['customer_id']):
+        # An approval mail stays with its PO: approving confirms it, nothing moves.
+        return await approve(item_id, user, db) if item['status'] == 'review' else shaped(item)
     customer_id = body.customer_id or item['customer_id']
     if not customer_id:
         raise HTTPException(422, 'Choose the customer first.')
     customer = dict(await ledger.get_entity(db, owner, 'customer', customer_id))
-    if body.kind == item['kind'] and customer_id == item['customer_id'] and item['status'] == 'review':
-        return await approve(item_id, user, db)
     if body.kind == item['kind'] and customer_id == item['customer_id'] and item['status'] in ('approved', 'saved'):
         # Already filed in that place: approving again just confirms it; nothing is redone.
         await db.execute('UPDATE billing_mail_items SET reviewed_by=?,reviewed_at=? WHERE owner_id=? AND id=?', (user.get('email') or user['user_id'], datetime.now(timezone.utc).isoformat(timespec='seconds'), owner, item_id))
