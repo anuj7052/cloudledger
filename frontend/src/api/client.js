@@ -937,6 +937,8 @@ export const attachMailToService = async (serviceId, messageId, kind = 'approval
 export const getMailImport = (params = {}) => api.get('/billing/mail-import', { params }).then(r => r.data);
 export const runMailImport = async (days = 60) => api.post('/billing/mail-import/run', { days }, { headers: await mailHeaders(), timeout: 240000 }).then(r => r.data);
 export const rereadMailItem = id => api.post(`/billing/mail-import/${encodeURIComponent(id)}/reread`, null, { timeout: 120000 }).then(r => r.data);
+export const listMailMadeEntries = () => api.get('/billing/mail-import/made-entries').then(r => r.data);
+export const removeMailMadeEntries = () => api.post('/billing/mail-import/made-entries/remove').then(r => r.data);
 export const rereadAllMailItems = (after = '', customerId = '') => api.post('/billing/mail-import/reread-all', null, { params: { after, customer_id: customerId }, timeout: 600000 }).then(r => r.data);
 export const setMailAutoApprove = autoApprove => api.put('/billing/mail-import/settings', { auto_approve: autoApprove }).then(r => r.data);
 export const approveMailItem = id => api.post(`/billing/mail-import/${encodeURIComponent(id)}/approve`).then(r => r.data);

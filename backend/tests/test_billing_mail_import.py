@@ -105,9 +105,9 @@ async def test_run_creates_customer_po_boq_bill_and_approval_then_undo(db, store
     assert (po['po_number'], po['monthly_cost'], po['workload_id'], po['boq_ref']) == ('4500012345', '25000', work['id'], 'BOQ v3')
     assert sorted(f['kind'] for f in po['files']) == ['approval', 'boq', 'po']
 
+    # A mailed bill never writes to Monthly billing.
     entries = (await ledger_routes.ledger.customer_ledger(db, 1, existing['id']))['entries']
-    bill = next(e for e in entries if e['invoice_number'] == 'INV-106')
-    assert (bill['period'], bill['customer_amount'], bill['status'], bill['amount_basis']) == ('2026-11', '25000.00', 'needs_review', 'net')
+    assert not any(e['invoice_number'] == 'INV-106' or (e.get('notes') or '').startswith('Imported from') for e in entries)
 
     zenith = next(c for c in (await customer_routes.customers(USER, db))['items'] if c['name'] == 'Zenith Labs Pvt Ltd')
     assert (zenith['contact_email'], zenith['gstin']) == ('buyer@zenithlabs.io', '27AAACZ1234B1Z9')
@@ -123,17 +123,18 @@ async def test_run_creates_customer_po_boq_bill_and_approval_then_undo(db, store
     unmatched = next(i for i in listed['items'] if i['status'] == 'unmatched')
     assert unmatched['fields']['stored'][0]['path'].startswith('workspace-1/customer-unassigned/mail/')
     doc = await importer.ledger.one(db, 'SELECT * FROM billing_documents WHERE owner_id=1 AND customer_id=?', (existing['id'],))
-    assert (doc['invoice_number'], doc['status'], doc['drive_id'], doc['item_id']) == ('INV-106', 'needs_review', 'azure-blob', bill['fields']['stored'][0]['path'])
+    assert (doc['invoice_number'], doc['net_amount'], doc['status'], doc['drive_id'], doc['item_id']) == ('', None, 'needs_review', 'azure-blob', bill['fields']['stored'][0]['path'])
+    assert json.loads(doc['extraction'])['suggestions']['invoice_number'] == 'INV-106'  # shown as a suggestion only
 
     # Second run imports nothing new.
     again = await importer.run(db, 1, graph)
     assert again['review'] == 0 and again['unmatched'] == 0
 
-    # Approving a bill records it; undoing the new customer's PO removes the customer too.
+    # Approving a bill files it, still without touching Monthly billing; undoing the new customer's PO removes the customer too.
     bill_item = next(i for i in listed['items'] if i['kind'] == 'invoice')
-    await routes.approve(bill_item['id'], USER, db)
-    entries = (await ledger_routes.ledger.customer_ledger(db, 1, existing['id']))['entries']
-    assert next(e for e in entries if e['invoice_number'] == 'INV-106')['status'] == 'recorded'
+    before = len((await ledger_routes.ledger.customer_ledger(db, 1, existing['id']))['entries'])
+    assert (await routes.approve(bill_item['id'], USER, db))['status'] == 'approved'
+    assert len((await ledger_routes.ledger.customer_ledger(db, 1, existing['id']))['entries']) == before
     zl_item = next(i for i in listed['items'] if i['customer_id'] == zenith['id'])
     undone = await routes.undo(zl_item['id'], USER, db)
     assert {'service', 'workload', 'customer'} <= set(undone['removed'])
@@ -200,38 +201,30 @@ async def test_mail_connects_and_disconnects_and_reads_only_the_connected_mailbo
 
 
 @pytest.mark.asyncio
-async def test_read_amounts_again_updates_only_bills_still_to_check(db, store, monkeypatch):  # noqa: F811
+async def test_read_amounts_again_only_refreshes_suggestions(db, store, monkeypatch):  # noqa: F811
     from routers import billing_mail_import as mail_routes
     c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme Retail Pvt Ltd', contact_email='ravi@acmeretail.in'), USER, db)
     await ledger_routes.create_workload(c['id'], ledger_routes.WorkloadInput(name='Prod'), USER, db)
-    monkeypatch.setattr(importer, 'read_document', reader({'Invoice A-1.pdf': ('', {'invoice_number': 'A-1'}), 'Invoice B-2.pdf': ('', {'invoice_number': 'B-2'}),
-                                                             'Invoice C-3.pdf': ('', {'invoice_number': 'C-3'})}))
-    graph = FakeGraph([msg('m1', 'Invoice', 'anuj@foetron.com', to='ravi@acmeretail.in'), msg('m2', 'Invoice', 'anuj@foetron.com', to='ravi@acmeretail.in'),
-                       msg('m3', 'Invoice', 'anuj@foetron.com', to='ravi@acmeretail.in')],
-                      files={('m1', 'a1'): ('Invoice A-1.pdf', b'%PDF-a'), ('m2', 'a2'): ('Invoice B-2.pdf', b'%PDF-b'), ('m3', 'a3'): ('Invoice C-3.pdf', b'%PDF-c')})
+    monkeypatch.setattr(importer, 'read_document', reader({'Invoice A-1.pdf': ('', {'invoice_number': 'A-1'}), 'Invoice B-2.pdf': ('', {'invoice_number': 'B-2'})}))
+    graph = FakeGraph([msg('m1', 'Invoice', 'anuj@foetron.com', to='ravi@acmeretail.in'), msg('m2', 'Invoice', 'anuj@foetron.com', to='ravi@acmeretail.in')],
+                      files={('m1', 'a1'): ('Invoice A-1.pdf', b'%PDF-a'), ('m2', 'a2'): ('Invoice B-2.pdf', b'%PDF-b')})
     await importer.run(db, 1, graph)
     items = {i['filename']: i for i in (await mail_routes.list_items('', '', USER, db))['items']}
-    entry = lambda f: items[f]['fields']['entry_id']
 
     async def download(owner, folder, path):
         return store[path]
     monkeypatch.setattr(importer.blob, 'download', download)
-    # The new reader finds the amounts now; C-3 was already checked by someone and is kept.
     monkeypatch.setattr(importer, 'read_document', reader({'Invoice A-1.pdf': ('', {'invoice_number': 'A-1', 'net_amount': '1000.00', 'tax_amount': '180.00'}),
-                                                             'Invoice B-2.pdf': ('', {'invoice_number': 'B-2'}), 'Invoice C-3.pdf': ('', {'net_amount': '9.00'})}))
-    await db.execute("UPDATE billing_ledger SET status='recorded', customer_amount='777' WHERE id=?", (entry('Invoice C-3.pdf'),))
-    await db.commit()
+                                                             'Invoice B-2.pdf': ('', {'invoice_number': 'B-2'})}))
     one = await mail_routes.reread_item(items['Invoice A-1.pdf']['id'], USER, db)
-    assert one['result'] == 'updated' and 'INR 1000.00 (net)' in one['item']['detail']
-    row = await ledger_routes.ledger.one(db, 'SELECT customer_amount, amount_basis, status FROM billing_ledger WHERE id=?', (entry('Invoice A-1.pdf'),))
-    assert (row['customer_amount'], row['amount_basis'], row['status']) == ('1000.00', 'net', 'needs_review')
-    doc = await ledger_routes.ledger.one(db, "SELECT net_amount, tax_amount FROM billing_documents WHERE filename='Invoice A-1.pdf'", ())
-    assert (doc['net_amount'], doc['tax_amount']) == ('1000.00', '180.00')
+    assert one['result'] == 'updated'
+    doc = await ledger_routes.ledger.one(db, "SELECT net_amount, tax_amount, extraction FROM billing_documents WHERE filename='Invoice A-1.pdf'", ())
+    assert (doc['net_amount'], doc['tax_amount']) == (None, None)  # amounts are entered by a person only
+    assert json.loads(doc['extraction'])['suggestions']['net_amount'] == '1000.00'
+    assert await ledger_routes.ledger.one(db, 'SELECT id FROM billing_ledger WHERE owner_id=1', ()) is None
     everything = await mail_routes.reread_all('', c['id'], USER, db)
     assert (await mail_routes.reread_all('', 'someone-else', USER, db))['counts'] == {}
-    assert everything['counts'] == {'unchanged': 1, 'not_read': 1, 'kept': 1} and everything['next'] == ''
-    kept = await ledger_routes.ledger.one(db, 'SELECT customer_amount FROM billing_ledger WHERE id=?', (entry('Invoice C-3.pdf'),))
-    assert kept['customer_amount'] == '777'
+    assert everything['counts'] == {'updated': 1, 'not_read': 1}
 
 
 def test_eml_text_reads_body():
@@ -255,12 +248,11 @@ async def test_sure_matches_file_automatically_quotes_and_other_documents_saved(
                       files={('m1', 'a1'): ('Invoice A-1.pdf', b'%PDF-a'), ('m2', 'a2'): ('Invoice B-2.pdf', b'%PDF-b'), ('m3', 'a3'): ('Quotation Q-77.pdf', b'%PDF-q'),
                              ('m4', 'a4'): ('Network diagram.docx', b'docx' * 100), ('m5', 'a5'): ('notes.docx', b'x' * 100)})
     result = await importer.run(db, 1, graph)
-    assert (result['approved'], result['review'], result['saved']) == (2, 1, 1)
+    assert (result['approved'], result['review'], result['saved']) == (3, 0, 1)
     items = {i['filename']: i for i in (await mail_routes.list_items('', '', USER, db))['items']}
-    assert items['Invoice A-1.pdf']['status'] == 'approved' and items['Invoice B-2.pdf']['status'] == 'review'  # no amount read: still checked by a person
+    assert items['Invoice A-1.pdf']['status'] == 'approved' and items['Invoice B-2.pdf']['status'] == 'approved'  # filed in Bills & uploads only
     assert items['Network diagram.docx']['status'] == 'saved' and items['Network diagram.docx']['kind'] == 'document' and 'notes.docx' not in items
-    entry = await ledger_routes.ledger.one(db, 'SELECT status FROM billing_ledger WHERE id=?', (items['Invoice A-1.pdf']['fields']['entry_id'],))
-    assert entry['status'] == 'recorded'
+    assert await ledger_routes.ledger.one(db, 'SELECT id FROM billing_ledger WHERE owner_id=1', ()) is None  # Monthly billing untouched
     quote = await ledger_routes.ledger.one(db, 'SELECT * FROM billing_quotes WHERE owner_id=1', ())
     assert (quote['number'], quote['amount'], quote['status'], quote['valid_until'], quote['source']) == ('Q-77', '50000.00', 'sent', '2026-12-31', 'mail')
     assert any(p.endswith('Network-diagram.docx') or 'Network' in p for p in store)

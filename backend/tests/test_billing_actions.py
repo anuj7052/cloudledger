@@ -56,7 +56,8 @@ async def test_approve_files_bill_reject_takes_it_out_remove_deletes_file(db, mo
                          (item, item, c['id'], json.dumps({'stored': stored}), json.dumps([{'type': 'document', 'id': doc}])))
     await db.commit()
     await mail_routes.approve('i1', USER, db)
-    assert (await ledger.one(db, "SELECT status FROM billing_documents WHERE id='d1'", ()))['status'] == 'confirmed'
+    # Approving files it under Bills & uploads; only a person confirms amounts.
+    assert (await ledger.one(db, "SELECT status FROM billing_documents WHERE id='d1'", ()))['status'] == 'needs_review'
     await mail_routes.undo('i1', USER, db)
     assert await ledger.one(db, "SELECT id FROM billing_documents WHERE id='d1'", ()) is None
     with pytest.raises(HTTPException):
@@ -103,7 +104,7 @@ async def test_approve_as_chosen_type(db, monkeypatch):  # noqa: F811
     await db.commit()
     out = await mail_routes.file_item('i1', mail_routes.FileInput(kind='po'), USER, db)
     assert out['kind'] == 'po' and out['status'] == 'approved'
-    assert await ledger.one(db, "SELECT id FROM billing_ledger WHERE id='e1'", ()) is None  # the wrong bill is gone
+    assert await ledger.one(db, "SELECT id FROM billing_ledger WHERE id='e1'", ()) is None  # the old mail entry, untouched by people, is gone
     assert (await ledger.one(db, "SELECT po_number FROM billing_services WHERE customer_id=?", (c['id'],)))['po_number'] == '3800003584'
     with pytest.raises(HTTPException):
         await mail_routes.file_item('i2', mail_routes.FileInput(kind='quote'), USER, db)  # no customer chosen
@@ -113,3 +114,51 @@ async def test_approve_as_chosen_type(db, monkeypatch):  # noqa: F811
     assert out['status'] == 'approved' and deleted == [lost]
     with pytest.raises(HTTPException):
         await mail_routes.file_item('i1', mail_routes.FileInput(kind='invoice'), OTHER, db)
+
+
+@pytest.mark.asyncio
+async def test_mailed_bill_never_touches_monthly_billing(db, monkeypatch):  # noqa: F811
+    from services import billing_mail_import as importer
+
+    async def fake_download(owner, customer, path):
+        return b'%PDF-1.4 invoice'
+
+    async def fake_read(kind, content, ext, filename='', ocr=None):
+        return 'Invoice INV-7 total 5000', {'invoice_number': 'INV-7', 'net_amount': '5000', 'currency': 'INR'}
+    monkeypatch.setattr(importer.blob, 'download', fake_download)
+    monkeypatch.setattr(importer, 'read_document', fake_read)
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme'), USER, db)
+    path = f'workspace-1/customer-{c["id"]}/mail/x/inv.pdf'
+    await db.execute("INSERT INTO billing_mail_items(id,owner_id,message_id,part_id,kind,status,customer_id,title,detail,filename,mail_subject,mail_from,mail_date,fields,created) VALUES('i9',1,'m9','a','document','review',?,'Doc','','inv.pdf','Invoice','Redington','2026-11-02',?,'[]')",
+                     (c['id'], json.dumps({'stored': [{'name': 'inv.pdf', 'path': path}]})))
+    await db.commit()
+    out = await mail_routes.file_item('i9', mail_routes.FileInput(kind='invoice'), USER, db)
+    assert out['status'] == 'approved'
+    assert await ledger.one(db, 'SELECT id FROM billing_ledger WHERE owner_id=1', ()) is None
+    doc = await ledger.one(db, 'SELECT * FROM billing_documents WHERE owner_id=1 AND customer_id=?', (c['id'],))
+    assert doc['status'] == 'needs_review' and doc['net_amount'] is None and doc['invoice_number'] == ''
+    assert json.loads(doc['extraction'])['suggestions']['net_amount'] == '5000'
+    item = await ledger.one(db, "SELECT * FROM billing_mail_items WHERE id='i9'", ())
+    assert (await importer.reread(db, 1, item))['result'] == 'updated'
+    assert await ledger.one(db, 'SELECT id FROM billing_ledger WHERE owner_id=1', ()) is None
+    assert (await ledger.one(db, 'SELECT net_amount FROM billing_documents WHERE id=?', (doc['id'],)))['net_amount'] is None
+
+
+@pytest.mark.asyncio
+async def test_remove_entries_mail_import_made(db):  # noqa: F811
+    from routers import billing_ledger as lr
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme'), USER, db)
+    w = await lr.create_workload(c['id'], lr.WorkloadInput(name='Prod'), USER, db)
+    for key, by in (('auto', 'mail-import'), ('edited', 'person')):
+        await db.execute("INSERT INTO billing_ledger(id,owner_id,customer_id,workload_id,period,currency,status,amount_basis,updated_by) VALUES(?,1,?,?,'2026-10','INR','needs_review','net',?)", (key, c['id'], w['id'], by))
+    await db.execute("INSERT INTO billing_mail_items(id,owner_id,message_id,part_id,kind,status,customer_id,title,detail,filename,fields,created) VALUES('i1',1,'m','a','invoice','approved',?,'Bill','','x.pdf',?,?)",
+                     (c['id'], json.dumps({'entry_id': 'auto', 'stored': []}), json.dumps([{'type': 'entry', 'id': 'auto'}, {'type': 'document', 'id': 'd'}])))
+    await db.commit()
+    assert [e['id'] for e in (await mail_routes.made_entries(USER, db))['items']] == ['auto']
+    assert (await mail_routes.made_entries(OTHER, db))['items'] == []
+    assert (await mail_routes.remove_made_entries(OTHER, db))['removed'] == 0
+    assert (await mail_routes.remove_made_entries(USER, db))['removed'] == 1
+    left = [r['id'] async for r in await db.execute('SELECT id FROM billing_ledger WHERE owner_id=1')]
+    assert left == ['edited']
+    item = await ledger.one(db, "SELECT created,fields FROM billing_mail_items WHERE id='i1'", ())
+    assert json.loads(item['created']) == [{'type': 'document', 'id': 'd'}] and 'entry_id' not in json.loads(item['fields'])

@@ -443,30 +443,24 @@ async def apply(db, owner, message, kind, filename, content, text, fields, custo
         detail = f"Quotation {number or '(no number read)'}" + (f", {row['currency']} {amount}" if amount else ', amount not read') + f" ({'sent by you' if ours else 'received'}; matched by {how})."
         return f"Quotation for {customer['name']}: {row['title']}", detail, {**fields, 'quote_id': key}
 
-    # Bill / invoice -> ledger entry marked "needs review".
+    # Bill / invoice -> filed under Bills & uploads only. Nothing is ever written to
+    # Monthly billing: amounts read from the file stay suggestions for a person to enter.
     number = (fields.get('invoice_number') or '').strip()[:200]
-    if number and await ledger.one(db, 'SELECT id FROM billing_ledger WHERE owner_id=? AND customer_id=? AND (invoice_number=? OR distributor_invoice=?)', (owner, customer['id'], number, number)):
-        return None
-    amount = fields.get('net_amount') or fields.get('total_amount')
-    basis = 'net' if fields.get('net_amount') else ('gross' if amount else 'unspecified')
+    if number and (await ledger.one(db, 'SELECT id FROM billing_ledger WHERE owner_id=? AND customer_id=? AND (invoice_number=? OR distributor_invoice=?)', (owner, customer['id'], number, number))
+                   or await ledger.one(db, 'SELECT id FROM billing_documents WHERE owner_id=? AND customer_id=? AND invoice_number=?', (owner, customer['id'], number))):
+        return None  # already recorded (read only: nothing is changed)
     distributor = distributor_in(message, filename, state['distributors'])
     service = find_service(services, customer['id'], fields, text)
-    workload_id = await pick_workload(db, owner, customer['id'], service, created)
     period = period_from(text, (message.get('receivedDateTime') or '')[:10])
-    currency = fields.get('currency') if re.fullmatch(r'[A-Z]{3}', fields.get('currency') or '') else 'INR'
-    key = str(uuid.uuid4())
-    entry = {'period': period, 'currency': currency, 'invoice_number': '' if distributor else number, 'customer_amount': None if distributor else amount,
-             'distributor_amount': amount if distributor else None, 'usage_amount': None, 'payment_status': '', 'notes': f"Imported from {where}. File: {filename}.",
-             'amount_basis': basis, 'status': 'needs_review'}
-    await db.execute(f"INSERT INTO billing_ledger(id,owner_id,customer_id,workload_id,{','.join(entry)},distributor,distributor_invoice,updated_by) VALUES(?,?,?,?,{','.join('?' for _ in entry)},?,?,?)",
-                     (key, owner, customer['id'], workload_id, *entry.values(), distributor, number if distributor else '', ACTOR))
-    await ledger.audit(db, owner, ACTOR, 'entry', key, 'create', {}, {**entry, 'distributor': distributor, 'source': 'mail'})
-    created.append({'type': 'entry', 'id': key})
+    files = [f for f in state.get('stored') or [] if not (f.get('path') or '').endswith('.eml')] or [{}]
+    doc = await bill_document(db, owner, customer['id'], {**fields, 'period': period, 'distributor': distributor}, filename, content, files[0].get('path', ''), created)
+    if doc is None:
+        return None
     if service:
         await attach(db, owner, service, 'proof', filename, content, created)
     who = f"{distributor} bill" if distributor else 'Customer bill'
-    detail = f"{who} {number or '(no number read)'} for {period}" + (f", amount {currency} {amount} ({basis})" if amount else ', amount not read') + f'. Marked “to check” (matched by {how}).'
-    return f"{who} for {customer['name']} · {period}", detail, {**fields, 'entry_id': key, 'period': period, 'distributor': distributor}
+    detail = f"{who} {number or '(no number read)'} for {period}, filed under Bills & uploads (matched by {how}). Monthly billing is not changed: enter the amounts yourself."
+    return f"{who} for {customer['name']} · {period}", detail, {**fields, 'document_id': doc, 'period': period, 'distributor': distributor}
 
 
 # -------------------------------------------------------------------- runs
@@ -511,7 +505,7 @@ async def bill_document(db, owner, customer_id, fields, filename, content, path,
                      'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                      (key, owner, customer_id, kind, fields.get('period') or date.today().isoformat()[:7], filename[:180], digest, 'azure-blob', path, '', ACTOR,
                       json.dumps({'method': 'mail_import', 'suggestions': {k: fields.get(k) for k in ('invoice_number', 'net_amount', 'tax_amount', 'currency') if fields.get(k)}}),
-                      'Imported from mail. Check the amounts.', (fields.get('invoice_number') or '')[:200], fields.get('currency') or '', fields.get('net_amount')))
+                      'Imported from mail. Enter the amounts yourself; nothing was filled in automatically.', '', '', None))
     created.append({'type': 'document', 'id': key})
     return key
 
@@ -575,18 +569,12 @@ async def process_attachment(db, owner, graph, message, att, internal, state, cu
         return 'skipped'
     title, detail, fields = result
     fields = {**fields, 'stored': stored}
-    if kind == 'invoice':
-        await bill_document(db, owner, customer['id'], fields, filename, content, stored[0]['path'], created)
     if any(c['type'] == 'customer' for c in created):
         detail = f"New customer “{customer['name']}” created. " + detail
     status = 'review'
     if state.get('auto_approve') and how.startswith(SURE_MATCH) and not any(c['type'] == 'customer' for c in created):
-        entry = fields.get('entry_id')
-        if kind != 'invoice' or (entry and (fields.get('net_amount') or fields.get('total_amount'))):
-            if entry:
-                await db.execute("UPDATE billing_ledger SET status='recorded',updated_at=CURRENT_TIMESTAMP WHERE owner_id=? AND id=? AND status='needs_review'", (owner, entry))
-            status = 'approved'
-            detail = detail.replace('Marked “to check”', 'Filed automatically') + ' Approved automatically.'
+        status = 'approved'
+        detail += ' Filed automatically.'
     await record(db, owner, message, att['id'], kind, status, customer['id'], title, detail, filename, fields, created)
     return status
 
@@ -753,11 +741,6 @@ async def file_as(db, owner, item, kind, customer):
         if result is None:
             raise HTTPException(409, 'This is already recorded for that customer (same invoice or quotation number).')
         title, detail, fields = result
-        if kind == 'invoice':
-            await bill_document(db, owner, customer['id'], fields, filename, content, file['path'], created)
-        if fields.get('entry_id'):
-            await db.execute("UPDATE billing_ledger SET status='recorded',updated_at=CURRENT_TIMESTAMP WHERE owner_id=? AND id=? AND status='needs_review'", (owner, fields['entry_id']))
-        detail = detail.replace('Marked “to check”', 'Filed')
         status = 'approved'
     await db.execute('UPDATE billing_mail_items SET kind=?,status=?,customer_id=?,title=?,detail=?,fields=?,created=? WHERE owner_id=? AND id=?',
                      (kind, status, customer['id'], title[:300], detail[:2000], json.dumps({**fields, 'stored': stored}, default=str)[:20000], json.dumps(created), owner, item['id']))
@@ -800,8 +783,10 @@ async def undo(db, owner, item):
             await db.execute("DELETE FROM billing_quotes WHERE owner_id=? AND id=? AND created_by=?", (owner, key, ACTOR))
             removed.append(kind)
         elif kind == 'entry':
-            await db.execute('DELETE FROM billing_ledger WHERE owner_id=? AND id=?', (owner, key))
-            removed.append(kind)
+            # Older imports made an entry; take it back only if no person has touched it.
+            cur = await db.execute('DELETE FROM billing_ledger WHERE owner_id=? AND id=? AND updated_by=?', (owner, key, ACTOR))
+            if cur.rowcount:
+                removed.append(kind)
         elif kind == 'document':
             # Rejecting a mailed bill takes it out of Bills & uploads, also after it was approved.
             await db.execute("DELETE FROM billing_documents WHERE owner_id=? AND id=? AND (status='needs_review' OR uploaded_by=?)", (owner, key, ACTOR))
@@ -834,23 +819,17 @@ def eml_text(raw):
 
 
 async def reread(db, owner, item, ocr=None):
-    """Read the amounts of an imported bill again from its archived file.
+    """Read an imported bill's file again and refresh the suggested amounts shown with it.
 
-    Only bills still marked "to check" are changed; a bill someone has checked or
-    edited keeps its values. Returns {'result': updated|unchanged|not_read|kept|no_file|not_bill, ...}."""
+    Never changes Monthly billing or the amounts on a bill: those are only entered by a
+    person. Returns {'result': updated|not_read|no_file|not_bill, ...}."""
     fields = json.loads(item['fields'] or '{}')
-    entry_id = fields.get('entry_id')
-    if item['kind'] != 'invoice' or not entry_id:
+    if item['kind'] != 'invoice':
         return {'result': 'not_bill'}
     stored = fields.get('stored') or []
     files = [f for f in stored if not f['path'].endswith('.eml')]
     if not files:
         return {'result': 'no_file'}
-    entry = await ledger.one(db, 'SELECT * FROM billing_ledger WHERE owner_id=? AND id=?', (owner, entry_id))
-    if not entry:
-        return {'result': 'no_file'}
-    if entry['status'] != 'needs_review':
-        return {'result': 'kept'}
 
     def folder(path):
         return path.split('/')[1].removeprefix('customer-') if path.count('/') >= 2 else ''
@@ -858,38 +837,16 @@ async def reread(db, owner, item, ocr=None):
         content = await blob.download(owner, folder(files[0]['path']), files[0]['path'])
     except HTTPException:
         return {'result': 'no_file'}
-    filename = files[0]['name']
-    _, found = await read_document('invoice', content, Path(filename).suffix.lower(), filename, ocr)
-    if not (found.get('net_amount') or found.get('total_amount')):
-        eml = next((f for f in stored if f['path'].endswith('.eml')), None)
-        if eml:
-            try:
-                for k, v in invoices.amounts(eml_text(await blob.download(owner, folder(eml['path']), eml['path']))).items():
-                    found.setdefault(k, v)
-            except HTTPException:
-                pass
+    _, found = await read_document('invoice', content, Path(files[0]['name']).suffix.lower(), files[0]['name'], ocr)
     amount = found.get('net_amount') or found.get('total_amount')
     if not amount:
         return {'result': 'not_read'}
-    basis = 'net' if found.get('net_amount') else 'gross'
-    column = 'distributor_amount' if entry['distributor'] else 'customer_amount'
-    currency = found.get('currency') if re.fullmatch(r'[A-Z]{3}', found.get('currency') or '') else entry['currency']
-    number = (found.get('invoice_number') or '').strip()[:200]
-    number_col = 'distributor_invoice' if entry['distributor'] else 'invoice_number'
-    before = {column: entry[column], 'amount_basis': entry['amount_basis'], 'currency': entry['currency'], number_col: entry[number_col]}
-    after = {column: amount, 'amount_basis': basis, 'currency': currency, number_col: entry[number_col] or number}
-    same_amount = entry[column] not in (None, '') and Decimal(str(entry[column])) == Decimal(amount)
-    if same_amount and all(after[k] == before[k] for k in after if k != column):
-        return {'result': 'unchanged', 'amount': amount, 'basis': basis}
-    await db.execute(f"UPDATE billing_ledger SET {column}=?,amount_basis=?,currency=?,{number_col}=?,updated_by=?,updated_at=CURRENT_TIMESTAMP,revision=revision+1 WHERE owner_id=? AND id=? AND status='needs_review'",
-                     (amount, basis, currency, after[number_col], ACTOR, owner, entry_id))
-    await ledger.audit(db, owner, ACTOR, 'entry', entry_id, 'update', before, {**after, 'source': 'mail re-read'})
-    docs = [c['id'] for c in json.loads(item['created'] or '[]') if c.get('type') == 'document']
-    for doc in docs:
-        await db.execute("UPDATE billing_documents SET net_amount=?,tax_amount=?,currency=?,invoice_number=CASE WHEN invoice_number='' THEN ? ELSE invoice_number END WHERE owner_id=? AND id=? AND status<>'confirmed'",
-                         (found.get('net_amount') or amount, found.get('tax_amount'), currency, number, owner, doc))
-    who = f"{entry['distributor']} bill" if entry['distributor'] else 'Customer bill'
-    detail = f"{who} {after[number_col] or '(no number read)'} for {entry['period']}, amount {currency} {amount} ({basis}). Amounts read again. Marked “to check”."
-    new_fields = {**fields, **{k: v for k, v in found.items() if k in ('net_amount', 'tax_amount', 'total_amount', 'currency', 'invoice_number')}}
-    await db.execute('UPDATE billing_mail_items SET detail=?,fields=? WHERE owner_id=? AND id=?', (detail[:2000], json.dumps(new_fields, default=str)[:20000], owner, item['id']))
-    return {'result': 'updated', 'amount': amount, 'basis': basis, 'before': entry[column]}
+    keep = {k: v for k, v in found.items() if k in ('net_amount', 'tax_amount', 'total_amount', 'currency', 'invoice_number') and v}
+    for c in json.loads(item['created'] or '[]'):
+        if c.get('type') == 'document':
+            doc = await ledger.one(db, 'SELECT extraction FROM billing_documents WHERE owner_id=? AND id=?', (owner, c['id']))
+            if doc:
+                ext = json.loads(doc['extraction'] or '{}')
+                await db.execute('UPDATE billing_documents SET extraction=? WHERE owner_id=? AND id=?', (json.dumps({**ext, 'suggestions': keep}), owner, c['id']))
+    await db.execute('UPDATE billing_mail_items SET fields=? WHERE owner_id=? AND id=?', (json.dumps({**fields, **keep}, default=str)[:20000], owner, item['id']))
+    return {'result': 'updated', 'amount': amount}

@@ -221,29 +221,10 @@ async def approve(item_id: str, user=Depends(require_workspace_admin), db=Depend
     item = await item_for(db, owner, item_id)
     if item['status'] != 'review':
         raise HTTPException(409, 'Only items waiting for review can be approved.')
-    entry = json.loads(item['fields'] or '{}').get('entry_id')
-    if entry:
-        await db.execute("UPDATE billing_ledger SET status='recorded',updated_by=?,updated_at=CURRENT_TIMESTAMP,revision=revision+1 WHERE owner_id=? AND id=? AND status='needs_review'", (user['user_id'], owner, entry))
-    await confirm_bill_documents(db, owner, user, item)
     await db.execute("UPDATE billing_mail_items SET status='approved',reviewed_by=?,reviewed_at=? WHERE owner_id=? AND id=?", (user.get('email') or user['user_id'], datetime.now(timezone.utc).isoformat(timespec='seconds'), owner, item_id))
     await ledger.audit(db, owner, user['user_id'], 'mail_item', item_id, 'approve', {'status': 'review'}, {'status': 'approved'})
     await db.commit()
     return shaped(await item_for(db, owner, item_id))
-
-
-async def confirm_bill_documents(db, owner, user, item):
-    """Approving a mailed bill puts it under Bills & uploads as checked, when it has
-    an amount and its invoice number is not already confirmed for that customer."""
-    for c in json.loads(item.get('created') or '[]'):
-        if c.get('type') != 'document':
-            continue
-        doc = await ledger.one(db, "SELECT * FROM billing_documents WHERE owner_id=? AND id=? AND status='needs_review'", (owner, c['id']))
-        if not doc or doc.get('net_amount') in (None, ''):
-            continue
-        if doc['invoice_number'] and await ledger.one(db, "SELECT id FROM billing_documents WHERE owner_id=? AND customer_id=? AND kind=? AND invoice_number=? AND status='confirmed' AND id<>?",
-                                                       (owner, doc['customer_id'], doc['kind'], doc['invoice_number'], doc['id'])):
-            continue
-        await db.execute("UPDATE billing_documents SET status='confirmed',tax_amount=COALESCE(tax_amount,'0'),reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP WHERE owner_id=? AND id=?", (user['user_id'], owner, doc['id']))
 
 
 @router.post('/mail-import/{item_id}/remove')
@@ -289,11 +270,40 @@ async def file_item(item_id: str, body: FileInput, user=Depends(require_workspac
         return await approve(item_id, user, db)
     await importer.file_as(db, owner, dict(item), body.kind, customer)
     item = await item_for(db, owner, item_id)
-    await confirm_bill_documents(db, owner, user, item)
     await db.execute('UPDATE billing_mail_items SET reviewed_by=?,reviewed_at=? WHERE owner_id=? AND id=?', (user.get('email') or user['user_id'], datetime.now(timezone.utc).isoformat(timespec='seconds'), owner, item_id))
     await ledger.audit(db, owner, user['user_id'], 'mail_item', item_id, 'file', {'kind': item['kind'], 'status': item['status']}, {'kind': body.kind, 'customer_id': customer_id})
     await db.commit()
     return shaped(await item_for(db, owner, item_id))
+
+
+MADE = ("SELECT l.id,l.customer_id,c.name AS customer_name,l.period,l.invoice_number,l.distributor_invoice,l.customer_amount,l.distributor_amount,l.status "
+        "FROM billing_ledger l LEFT JOIN billing_customers c ON c.owner_id=l.owner_id AND c.id=l.customer_id WHERE l.owner_id=? AND l.updated_by=?")
+
+
+@router.get('/mail-import/made-entries')
+async def made_entries(user=Depends(require_workspace_admin), db=Depends(get_db)):
+    """Monthly billing entries that mail import made and no person has edited since."""
+    async with db.execute(MADE + ' ORDER BY c.name,l.period', (user['account_id'], importer.ACTOR)) as cur:
+        return {'items': [dict(r) for r in await cur.fetchall()]}
+
+
+@router.post('/mail-import/made-entries/remove')
+async def remove_made_entries(user=Depends(require_workspace_admin), db=Depends(get_db)):
+    """Take out of Monthly billing every entry mail import made that no person has
+    edited. The bill files stay under Bills & uploads."""
+    owner = user['account_id']
+    async with db.execute(MADE, (owner, importer.ACTOR)) as cur:
+        rows = [dict(r) for r in await cur.fetchall()]
+    for r in rows:
+        await db.execute('DELETE FROM billing_ledger WHERE owner_id=? AND id=? AND updated_by=?', (owner, r['id'], importer.ACTOR))
+        await ledger.audit(db, owner, user['user_id'], 'entry', r['id'], 'delete', r, {'reason': 'made by mail import'})
+    async with db.execute("SELECT id,fields,created FROM billing_mail_items WHERE owner_id=? AND created LIKE '%\"entry\"%'", (owner,)) as cur:
+        for item in [dict(r) for r in await cur.fetchall()]:
+            created = [c for c in json.loads(item['created'] or '[]') if c.get('type') != 'entry']
+            fields = {k: v for k, v in json.loads(item['fields'] or '{}').items() if k != 'entry_id'}
+            await db.execute('UPDATE billing_mail_items SET created=?,fields=? WHERE owner_id=? AND id=?', (json.dumps(created), json.dumps(fields), owner, item['id']))
+    await db.commit()
+    return {'removed': len(rows)}
 
 
 @router.post('/mail-import/approve-all')

@@ -88,9 +88,9 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
     setBusy(key); setError('');
     try { const r = await fn(); if (done) toast.success(typeof done === 'function' ? done(r) : done); await load(); onChanged?.(); } catch (e) { setError(errorMessage(e)); } finally { setBusy(''); }
   };
-  const REREAD = { updated: 'amount updated', unchanged: 'already right', not_read: 'still not readable', kept: 'already checked, kept', no_file: 'file missing', failed: 'failed' };
+  const REREAD = { updated: 'suggestion refreshed', unchanged: 'already right', not_read: 'still not readable', kept: 'already checked, kept', no_file: 'file missing', failed: 'failed' };
   const rereadSummary = counts => Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `${n} ${REREAD[k] || k}`).join(', ') || 'No imported bills to read';
-  const rereadAll = () => window.confirm('Read the amounts of imported bills again with the improved reader? Only bills still marked “to check” change; bills you checked or edited keep their amounts.')
+  const rereadAll = () => window.confirm('Read imported bills again to refresh the suggested amounts? Nothing in Monthly billing or Bills & uploads changes; you enter amounts yourself.')
     && act('reread', async () => {
       const total = {};
       let after = '';
@@ -125,6 +125,14 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
     {['review', 'approved'].includes(item.status) && <button type="button" className={btn} disabled={!!busy} onClick={() => reject(item, after)}><Undo2 className="h-3 w-3" />{item.status === 'review' ? 'Reject' : 'Undo'}</button>}
     {!['removed'].includes(item.status) && <button type="button" className={`${btn} hover:!border-rose-400 hover:!text-rose-500`} disabled={!!busy} onClick={() => removeItem(item, after)} title="Not needed: delete the saved file and take it out of this list"><Trash2 className="h-3 w-3" />Remove</button>}
   </>;
+  const cleanEntries = () => act('clean', async () => {
+    const { items: made } = await api.listMailMadeEntries();
+    if (!made.length) { toast.success('Monthly billing has no entries made from mail'); return; }
+    const names = [...new Set(made.map(e => e.customer_name || 'Unknown'))];
+    if (!window.confirm(`Remove ${made.length} Monthly billing ${made.length === 1 ? 'entry' : 'entries'} that mail import made and nobody has edited?\n\nCustomers: ${names.join(', ')}\nMonths: ${[...new Set(made.map(e => e.period))].sort().join(', ')}\n\nThe bill files stay under Bills & uploads. This cannot be undone.`)) return;
+    const r = await api.removeMailMadeEntries();
+    toast.success(`Removed ${r.removed} ${r.removed === 1 ? 'entry' : 'entries'} made from mail`);
+  });
   const setAuto = on => act('auto', () => api.setMailAutoApprove(on), on ? 'Sure matches are now filed automatically' : 'Everything now waits for your review');
   const counts = data?.counts || {};
   const sync = data?.sync || {};
@@ -211,7 +219,8 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
           <summary aria-label="More mail options" className="grid h-7 w-7 cursor-pointer list-none place-items-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100"><MoreHorizontal className="h-4 w-4" /></summary>
           <div className="absolute right-0 z-20 mt-1 w-72 space-y-1 rounded-lg border border-slate-700 bg-slate-900 p-2 text-xs shadow-xl">
             <label className="flex items-start gap-2 rounded px-2 py-1.5 text-slate-300 hover:bg-slate-800"><input type="checkbox" className="mt-0.5 accent-[#ea580c]" checked={sync.auto_approve !== false} disabled={!!busy} onChange={e => setAuto(e.target.checked)} /><span>File automatically when the customer is certain<span className="block text-[11px] text-slate-500">Off: every new file waits here for you.</span></span></label>
-            {(counts.review || counts.approved) > 0 && <button type="button" className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-slate-300 hover:bg-slate-800" disabled={!!busy} onClick={rereadAll}><ScanText className="h-3.5 w-3.5" />Read bill amounts again</button>}
+            {(counts.review || counts.approved) > 0 && <button type="button" className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-slate-300 hover:bg-slate-800" disabled={!!busy} onClick={rereadAll}><ScanText className="h-3.5 w-3.5" />Refresh suggested amounts</button>}
+            <button type="button" className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-slate-300 hover:bg-slate-800" disabled={!!busy} onClick={cleanEntries}><Trash2 className="h-3.5 w-3.5" />Remove Monthly billing entries made from mail</button>
             {sync.connected && <button type="button" className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-rose-500 hover:bg-slate-800" disabled={!!busy} onClick={disconnect}><Unlink className="h-3.5 w-3.5" />Disconnect mail</button>}
           </div>
         </details>
