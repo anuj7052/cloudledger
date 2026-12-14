@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone
+from typing import Literal
 
 import aiosqlite
 from urllib.parse import quote as _quote
@@ -228,6 +229,64 @@ async def approve(item_id: str, user=Depends(require_workspace_admin), db=Depend
         await db.commit()
         return shaped(await item_for(db, owner, item_id))
     return await file_item(item_id, FileInput(kind=item['kind']), user, db)
+
+
+class FolderInput(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+    folder: Literal['inbox', 'archive', 'deleted', 'restore']
+
+
+@router.post('/mail-import/folder')
+async def move_folder(body: FolderInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    """Inbox -> Archive (kept, out of the way) -> Deleted (can be undone). Only the mail
+    moves: bills, POs and quotations already filed from it stay where they are."""
+    owner, moved = user['account_id'], 0
+    for item_id in dict.fromkeys(body.ids):
+        item = await item_for(db, owner, item_id)
+        if item['status'] in ('removed', 'skipped'):
+            continue
+        current = item['folder'] or 'inbox'
+        if body.folder == 'deleted':
+            target, came_from = 'deleted', current if current != 'deleted' else (item['folder_from'] or 'inbox')
+        elif body.folder == 'restore':
+            target, came_from = (item['folder_from'] or 'inbox') if current == 'deleted' else current, ''
+        else:
+            target, came_from = body.folder, ''
+        if target == current and body.folder != 'deleted':
+            continue
+        await db.execute('UPDATE billing_mail_items SET folder=?,folder_from=? WHERE owner_id=? AND id=?', (target, came_from, owner, item_id))
+        await ledger.audit(db, owner, user['user_id'], 'mail_item', item_id, 'move', {'folder': current}, {'folder': target})
+        moved += 1
+    await db.commit()
+    return {'moved': moved}
+
+
+@router.post('/mail-import/{item_id}/purge')
+async def purge(item_id: str, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    """Delete forever, from the Deleted folder only. The saved copy of the mail and its
+    files are deleted unless a filed bill / PO / quotation still uses them, which stay."""
+    owner = user['account_id']
+    item = await item_for(db, owner, item_id)
+    if (item['folder'] or 'inbox') != 'deleted':
+        raise HTTPException(409, 'Move it to Deleted first.')
+    filed = json.loads(item['created'] or '[]')
+    deleted = 0
+    if not filed:
+        for f in json.loads(item['fields'] or '{}').get('stored') or []:
+            if not f.get('path'):
+                continue
+            folder = f['path'].split('/')[1].removeprefix('customer-') if f['path'].count('/') >= 2 else ''
+            try:
+                await blob.delete(owner, folder, f['path'])
+                deleted += 1
+            except HTTPException as exc:
+                if exc.status_code not in (404, 409):
+                    raise
+    # The row stays (hidden) so the same mail is not imported again on the next check.
+    await db.execute("UPDATE billing_mail_items SET status='removed',folder='purged',fields='{}',reviewed_by=?,reviewed_at=? WHERE owner_id=? AND id=?", (user.get('email') or user['user_id'], datetime.now(timezone.utc).isoformat(timespec='seconds'), owner, item_id))
+    await ledger.audit(db, owner, user['user_id'], 'mail_item', item_id, 'purge', {'status': item['status'], 'filename': item['filename']}, {'status': 'removed', 'files_deleted': deleted, 'records_kept': len(filed)})
+    await db.commit()
+    return {'deleted_files': deleted, 'records_kept': len(filed)}
 
 
 @router.post('/mail-import/{item_id}/remove')

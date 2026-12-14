@@ -985,6 +985,8 @@ export const updateCrmTicket = (customerId, ticketId, changes) => api.patch(crmT
 export const createCrmTicket = (customerId, ticket) => api.post(crmTicketPath(customerId), ticket, { timeout: 60000 }).then(r => r.data);
 export const downloadMailItemFile = (id, index, inline = false) => api.get(`/billing/mail-import/${encodeURIComponent(id)}/files/${index}`, { params: inline ? { inline: 1 } : {}, responseType: 'blob', timeout: 120000 }).then(r => r.data);
 export const fileMailItem = (id, kind, customerId = '') => api.post(`/billing/mail-import/${encodeURIComponent(id)}/file`, { kind, customer_id: customerId }, { timeout: 120000 }).then(r => r.data);
+export const moveMailItems = (ids, folder) => api.post('/billing/mail-import/folder', { ids, folder }).then(r => r.data);
+export const purgeMailItem = id => api.post(`/billing/mail-import/${encodeURIComponent(id)}/purge`).then(r => r.data);
 export const removeMailItem = id => api.post(`/billing/mail-import/${encodeURIComponent(id)}/remove`).then(r => r.data);
 export const getConnections = () => api.get('/billing/connections').then(r => r.data);
 export const saveConnection = (section, body) => api.put(`/billing/connections/${encodeURIComponent(section)}`, body, { timeout: 60000 }).then(r => r.data);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { Building2, CheckCheck, CheckCircle2, ChevronDown, Download, ExternalLink, Link2, Unlink, FileCheck2, FileSpreadsheet, FileText, Inbox, Paperclip, ScanText, Loader2, Mail, Receipt, RefreshCw, Trash2, Undo2, UserPlus, X, Eye, MoreHorizontal } from 'lucide-react';
+import { Archive, Building2, CheckCheck, CheckCircle2, ChevronDown, Download, ExternalLink, Link2, Unlink, FileCheck2, FileSpreadsheet, FileText, Inbox, Paperclip, ScanText, Loader2, Mail, Receipt, RefreshCw, Trash2, Undo2, UserPlus, X, Eye, MoreHorizontal } from 'lucide-react';
 import * as api from '../../api/client';
 import { errorMessage } from '../../utils/apiError';
 import FilePreviewDialog from './FilePreview';
@@ -64,7 +64,9 @@ function Decide({ item, customers, fixedCustomer = '', busy, onFile, onReject, o
 
 export default function MailInbox({ customerId = '', customers = [], canEdit = false, onChanged, autoRun = false, collapsible = false }) {
   const [data, setData] = useState(null);
-  const [view, setView] = useState('new');
+  const [view, setView] = useState('inbox');
+  const [show, setShow] = useState('all');
+  const [closed, setClosed] = useState({});
   const [busy, setBusy] = useState('');
   const [preview, setPreview] = useState(null);
   const [custTabPick, setCustTab] = useState('');
@@ -123,8 +125,14 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
   const mainFile = item => (item.fields?.stored || []).findIndex(f => f.name !== 'message.eml');
   const reject = (item, after) => window.confirm(item.status === 'approved' ? 'Undo this approved item? The bill / PO / quotation it created is taken out again. Your own edits to existing records stay.' : 'Reject this item? Nothing is saved from it: the bill, PO or quotation it created is removed. The mail stays in Outlook.')
     && act(item.id, async () => { await api.undoMailItem(item.id); after?.(); }, item.status === 'approved' ? 'Undone' : 'Rejected: not saved');
-  const removeItem = (item, after) => window.confirm(`Remove ${item.filename || 'this item'}? It is not needed: the saved file and anything created from it are deleted, and it leaves this list. The mail stays in Outlook.`)
-    && act(item.id, async () => { await api.removeMailItem(item.id); after?.(); }, 'Removed');
+  // Folders: Inbox -> Archive (kept, out of the way) -> Deleted (Undo or Delete forever).
+  const moveTo = (items, folder, after) => act(items.length === 1 ? items[0].id : `folder-${folder}`, async () => { await api.moveMailItems(items.map(i => i.id), folder); after?.(); },
+    folder === 'archive' ? `${items.length} moved to Archive` : folder === 'deleted' ? `${items.length} moved to Deleted` : folder === 'restore' ? 'Restored' : 'Moved to Inbox');
+  const removeItem = (item, after) => moveTo([item], 'deleted', after);
+  const purge = item => window.confirm(`Are you sure? Delete ${item.filename || 'this mail'} forever?\n\nThe saved copy of the mail is deleted and cannot be brought back.${(item.created || []).length ? ' The bill / PO / quotation already filed from it stays where it is.' : ''}`)
+    && act(item.id, () => api.purgeMailItem(item.id), 'Deleted forever');
+  const restore = item => window.confirm(`Undo delete? ${item.filename || 'This mail'} goes back to ${item.folder_from === 'archive' ? 'Archive' : 'Inbox'}.`)
+    && moveTo([item], 'restore');
   const where = { invoice: 'Bills', po: 'Services & POs', boq: 'Services & POs', quote: 'Quotations', document: 'the customer’s files' };
   const fileItem = (item, kind, customer, after) => {
     const same = ['approved', 'saved'].includes(item.status) && kind === item.kind && customer === item.customer_id;
@@ -134,13 +142,13 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
     ? act(item.id, async () => { await api.ignoreMailItem(item.id); after?.(); }, 'Rejected')
     : act(item.id, async () => { await api.undoMailItem(item.id); after?.(); }, 'Rejected: nothing saved'));
   const decide = (item, after, fixed = '') => canEdit && <Decide key={item.id + item.kind + item.status + item.customer_id} item={item} customers={customers} fixedCustomer={fixed} busy={busy === item.id}
-    onFile={(kind, customer) => fileItem(item, kind, customer, after)} onReject={['undone', 'ignored'].includes(item.status) ? null : () => rejectNew(item, after)} onRemove={() => removeItem(item, after)} />;
+    onFile={(kind, customer) => fileItem(item, kind, customer, after)} onReject={['undone', 'ignored'].includes(item.status) ? null : () => rejectNew(item, after)} />;
   const DECIDE = ['review', 'unmatched', 'approved', 'saved', 'undone', 'ignored'];
   const approve = (item, after) => act(item.id, async () => { await api.approveMailItem(item.id); after?.(); }, item.kind === 'invoice' ? 'Approved: saved under Bills' : 'Approved');
   const actionButtons = (item, after) => canEdit && <>
     {item.status === 'review' && <button type="button" className={primary} disabled={!!busy} onClick={() => approve(item, after)}>{busy === item.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}Approve</button>}
     {['review', 'approved'].includes(item.status) && <button type="button" className={btn} disabled={!!busy} onClick={() => reject(item, after)}><Undo2 className="h-3 w-3" />{item.status === 'review' ? 'Reject' : 'Undo'}</button>}
-    {!['removed'].includes(item.status) && <button type="button" className={`${btn} hover:!border-rose-400 hover:!text-rose-500`} disabled={!!busy} onClick={() => removeItem(item, after)} title="Not needed: delete the saved file and take it out of this list"><Trash2 className="h-3 w-3" />Remove</button>}
+    {!['removed'].includes(item.status) && <button type="button" className={`${btn} hover:!border-rose-400 hover:!text-rose-500`} disabled={!!busy} onClick={() => removeItem(item, after)} title="Move to Deleted"><Trash2 className="h-3 w-3" />Delete</button>}
   </>;
   const cleanEntries = () => act('clean', async () => {
     const { items: made } = await api.listMailMadeEntries();
@@ -163,7 +171,7 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
       return <FilePreviewDialog name={file.name || item.filename} fileKey={`${item.id}:${preview.index}`} busy={!!busy} onClose={close}
         subtitle={`${(KIND[item.kind] || KIND.document)[2]} · ${item.customer_name || 'No customer yet'} · ${st}`}
         load={inline => api.downloadMailItemFile(item.id, preview.index, inline)}
-        actions={DECIDE.includes(item.status) ? <>{link && <Link className={btn} to={link} onClick={close}>Open</Link>}{decide(item, close, customerId)}</> : <>{link && <Link className={btn} to={link} onClick={close}>Open &amp; edit</Link>}{actionButtons(item, close)}</>}>
+        actions={(item.folder || 'inbox') === 'deleted' ? null : DECIDE.includes(item.status) ? <>{link && <Link className={btn} to={link} onClick={close}>Open</Link>}{decide(item, close, customerId)}</> : <>{link && <Link className={btn} to={link} onClick={close}>Open &amp; edit</Link>}{actionButtons(item, close)}</>}>
         <div className="mb-3 rounded-lg bg-slate-950/40 px-3 py-2 text-xs text-slate-400">
           <p className="font-medium text-slate-200">{item.title}</p>
           <p className="mt-0.5">{item.detail}</p>
@@ -176,7 +184,7 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
   // Inside a customer: just this customer's mailed files, one line each. Connecting
   // mail, auto-filing and reading amounts again live on the main Billing page.
   if (customerId) {
-    const live = (data?.items || []).filter(i => !['undone', 'ignored', 'skipped', 'removed'].includes(i.status));
+    const live = (data?.items || []).filter(i => !['undone', 'ignored', 'skipped', 'removed'].includes(i.status) && (i.folder || 'inbox') !== 'deleted');
     const toCheck = live.filter(i => ['review', 'unmatched'].includes(i.status));
     const custTab = custTabPick || (toCheck.length ? 'check' : 'all');
     const list = custTab === 'check' ? toCheck : live;
@@ -202,7 +210,7 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
             <span className="flex shrink-0 items-center">
               {DECIDE.includes(item.status) ? decide(item, null, customerId) : <>
               {canEdit && ['review', 'approved'].includes(item.status) && <button type="button" aria-label={item.status === 'review' ? 'Reject' : 'Undo'} title={item.status === 'review' ? 'Reject' : 'Undo'} className={icon} disabled={!!busy} onClick={() => reject(item)}><Undo2 className="h-4 w-4" /></button>}
-              {canEdit && <button type="button" aria-label="Remove" title="Remove (not needed)" className={`${icon} hover:text-rose-500`} disabled={!!busy} onClick={() => removeItem(item)}><Trash2 className="h-4 w-4" /></button>}
+              {canEdit && <button type="button" aria-label="Delete" title="Move to Deleted" className={`${icon} hover:text-rose-500`} disabled={!!busy} onClick={() => removeItem(item)}><Trash2 className="h-4 w-4" /></button>}
               </>}
             </span>
           </li>;
@@ -211,13 +219,48 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
     </section>;
   }
 
-  // Main Billing page: a short inbox. New files wait here until you approve them (as
-  // the type you choose) or reject them; then they leave the list.
+  // Main Billing page: Inbox (grouped by company), Archive and Deleted.
   const all = data?.items || [];
-  const newItems = all.filter(i => ['review', 'unmatched'].includes(i.status));
-  const filed = all.filter(i => ['approved', 'saved'].includes(i.status));
-  const rejected = all.filter(i => ['undone', 'ignored'].includes(i.status));
-  const rows = view === 'filed' ? filed : view === 'rejected' ? rejected : newItems;
+  const inFolder = f => all.filter(i => (i.folder || 'inbox') === f);
+  const inbox = inFolder('inbox');
+  const archived = inFolder('archive');
+  const trash = inFolder('deleted');
+  const newItems = inbox.filter(i => ['review', 'unmatched'].includes(i.status));
+  const SHOW = { all: () => true, new: i => ['review', 'unmatched'].includes(i.status), filed: i => ['approved', 'saved'].includes(i.status), rejected: i => ['undone', 'ignored'].includes(i.status) };
+  const base = view === 'archive' ? archived : view === 'deleted' ? trash : inbox;
+  const rows = view === 'inbox' ? base.filter(SHOW[show] || SHOW.all) : base;
+  const groups = Object.values(rows.reduce((g, i) => {
+    const key = i.customer_id || '~none';
+    (g[key] ||= { key, name: i.customer_name || 'Customer not found', items: [] }).items.push(i);
+    return g;
+  }, {})).sort((x, y) => (x.key === '~none') - (y.key === '~none') || x.name.localeCompare(y.name));
+  const iconBtn = 'grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-800 disabled:opacity-40';
+  const row = item => {
+    const [Icon, cls, label] = KIND[item.kind] || KIND.document;
+    const [st, stCls] = STATUS_TEXT[item.status] || [item.status, 'text-slate-500'];
+    const file = mainFile(item);
+    const link = recordLink(item);
+    return <li key={item.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 pl-11 pr-4">
+      <span className={`inline-flex w-24 shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${cls}`}><Icon className="h-3 w-3" />{label}</span>
+      <div className="min-w-[12rem] flex-1">
+        <button type="button" disabled={file < 0} onClick={() => setPreview({ item, index: file })} className="block max-w-full truncate text-left text-sm font-medium text-slate-100 enabled:hover:text-[#c2410c]">{item.filename || item.title}</button>
+        <p className="truncate text-[11px] text-slate-500"><span className={`font-medium ${stCls}`}>{st}</span> · {item.mail_from} · {day(item.mail_date)} · “{item.mail_subject}”</p>
+      </div>
+      <span className="flex flex-wrap items-center gap-1.5">
+        {view === 'deleted' ? canEdit && <>
+          <button type="button" className={btn} disabled={!!busy} onClick={() => restore(item)}>{busy === item.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Undo2 className="h-3 w-3" />}Undo</button>
+          <button type="button" className="inline-flex h-7 items-center gap-1 rounded-md bg-rose-600 px-2.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50" disabled={!!busy} onClick={() => purge(item)}><Trash2 className="h-3 w-3" />Delete forever</button>
+        </> : <>
+          {link && ['approved', 'saved'].includes(item.status) && <Link className={btn} to={link}>Open</Link>}
+          {decide(item)}
+          {canEdit && (view === 'archive'
+            ? <button type="button" aria-label="Move to Inbox" title="Move back to Inbox" className={`${iconBtn} hover:text-[#c2410c]`} disabled={!!busy} onClick={() => moveTo([item], 'inbox')}><Inbox className="h-4 w-4" /></button>
+            : <button type="button" aria-label="Archive" title="Archive: keep it, out of the inbox" className={`${iconBtn} hover:text-[#c2410c]`} disabled={!!busy} onClick={() => moveTo([item], 'archive')}><Archive className="h-4 w-4" /></button>)}
+          {canEdit && <button type="button" aria-label="Delete" title="Move to Deleted" className={`${iconBtn} hover:text-rose-500`} disabled={!!busy} onClick={() => removeItem(item)}><Trash2 className="h-4 w-4" /></button>}
+        </>}
+      </span>
+    </li>;
+  };
   return <section className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
     <header className="flex flex-wrap items-center gap-3 px-4 py-3">
       <button type="button" disabled={!collapsible} onClick={() => setOpen(v => !v)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
@@ -245,29 +288,32 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
     </header>
     {open && <>
       {error && <p role="alert" className="mx-4 mb-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600">{error}</p>}
-      <nav className="flex gap-1 border-y border-slate-800 bg-slate-950/40 px-3 py-1.5" role="tablist">{[['new', 'New', newItems.length], ['filed', 'Filed', filed.length], ['rejected', 'Rejected', rejected.length]].map(([k, label, n]) => <button key={k} role="tab" type="button" aria-selected={view === k} onClick={() => setView(k)} className={`rounded-md px-2.5 py-1 text-xs font-medium ${view === k ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}>{label} <span className="tabular-nums opacity-70">{n}</span></button>)}</nav>
+      <nav className="flex flex-wrap items-center gap-1 border-y border-slate-800 bg-slate-950/40 px-3 py-1.5" role="tablist">
+        {[['inbox', 'Inbox', inbox.length, Inbox], ['archive', 'Archive', archived.length, Archive], ['deleted', 'Deleted', trash.length, Trash2]].map(([k, label, n, Icon]) => <button key={k} role="tab" type="button" aria-selected={view === k} onClick={() => setView(k)} className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${view === k ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'}`}><Icon className="h-3.5 w-3.5" />{label} <span className="tabular-nums opacity-70">{n}</span></button>)}
+        {view === 'inbox' && <span className="ml-auto inline-flex rounded-lg border border-slate-700 p-0.5 text-[11px]">{[['all', 'All', inbox.length], ['new', 'New', newItems.length], ['filed', 'Filed', inbox.filter(SHOW.filed).length], ['rejected', 'Rejected', inbox.filter(SHOW.rejected).length]].map(([k, label, n]) => <button key={k} type="button" aria-pressed={show === k} onClick={() => setShow(k)} className={`rounded-md px-2 py-0.5 font-medium ${show === k ? 'bg-[#ffedd5] text-[#9a3412]' : 'text-slate-400 hover:text-slate-200'}`}>{label} {n}</button>)}</span>}
+        {view === 'deleted' && <span className="ml-auto text-[11px] text-slate-500">Undo puts it back. Delete forever cannot be undone.</span>}
+      </nav>
       {!data ? <p className="px-4 py-6 text-sm text-slate-400" role="status">Loading…</p> : !rows.length ? <div className="px-4 py-8 text-center">
         <CheckCheck className="mx-auto h-6 w-6 text-emerald-500" />
-        <p className="mt-2 text-sm font-medium text-slate-200">{view === 'new' ? 'All clear — nothing new to check' : 'Nothing here'}</p>
-        {view === 'new' && <p className="mt-1 text-xs text-slate-500">New files from mail appear here. Approve or reject each one.</p>}
-      </div> : <ul className="divide-y divide-slate-800/70">{rows.slice(0, 200).map(item => {
-        const [Icon, cls, label] = KIND[item.kind] || KIND.document;
-        const [st, stCls] = STATUS_TEXT[item.status] || [item.status, 'text-slate-500'];
-        const file = mainFile(item);
-        const link = recordLink(item);
-        return <li key={item.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
-          <span className={`inline-flex w-24 shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${cls}`}><Icon className="h-3 w-3" />{label}</span>
-          <div className="min-w-[12rem] flex-1">
-            <button type="button" disabled={file < 0} onClick={() => setPreview({ item, index: file })} className="block max-w-full truncate text-left text-sm font-medium text-slate-100 enabled:hover:text-[#c2410c]">{item.filename || item.title}</button>
-            <p className="truncate text-[11px] text-slate-500">{item.customer_name || <span className="text-amber-600">Customer not found</span>} · {item.mail_from} · {day(item.mail_date)} · “{item.mail_subject}”</p>
+        <p className="mt-2 text-sm font-medium text-slate-200">{view === 'inbox' ? 'Inbox is clean' : view === 'archive' ? 'Nothing archived' : 'Deleted is empty'}</p>
+        {view === 'inbox' && <p className="mt-1 text-xs text-slate-500">New files from mail appear here, grouped by company.</p>}
+      </div> : <div className="divide-y divide-slate-800">{groups.map(g => {
+        const shut = closed[`${view}:${g.key}`];
+        return <section key={g.key}>
+          <div className="flex items-center gap-2 bg-slate-950/30 px-4 py-2">
+            <button type="button" onClick={() => setClosed(c => ({ ...c, [`${view}:${g.key}`]: !shut }))} aria-expanded={!shut} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+              <ChevronDown className={`h-4 w-4 shrink-0 text-slate-500 transition ${shut ? '-rotate-90' : ''}`} />
+              <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-md text-[11px] font-bold ${g.key === '~none' ? 'bg-amber-500/15 text-amber-600' : 'bg-[#ffedd5] text-[#c2410c]'}`}>{g.key === '~none' ? '?' : g.name.slice(0, 1).toUpperCase()}</span>
+              <span className={`truncate text-sm font-semibold ${g.key === '~none' ? 'text-amber-600' : 'text-slate-100'}`}>{g.name}</span>
+              <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] tabular-nums text-slate-400">{g.items.length}</span>
+              {g.items.some(SHOW.new) && <span className="rounded-full bg-[#ea580c] px-1.5 py-0.5 text-[10px] font-semibold text-white">{g.items.filter(SHOW.new).length} new</span>}
+            </button>
+            {canEdit && view === 'inbox' && <button type="button" className={btn} disabled={!!busy} onClick={() => window.confirm(`Archive all ${g.items.length} mail file${g.items.length === 1 ? '' : 's'} from ${g.name}? They stay in Archive and nothing filed changes.`) && moveTo(g.items, 'archive')}><Archive className="h-3 w-3" />Archive all</button>}
+            {canEdit && view === 'archive' && <button type="button" className={btn} disabled={!!busy} onClick={() => moveTo(g.items, 'inbox')}><Inbox className="h-3 w-3" />All to Inbox</button>}
           </div>
-          <span className="flex flex-wrap items-center gap-1.5">
-            {view !== 'new' && <span className={`text-[11px] font-medium ${stCls}`}>{st}</span>}
-            {link && view === 'filed' && <Link className={btn} to={link}>Open</Link>}
-            {decide(item)}
-          </span>
-        </li>;
-      })}</ul>}
+          {!shut && <ul className="divide-y divide-slate-800/60">{g.items.slice(0, 200).map(row)}</ul>}
+        </section>;
+      })}</div>}
     </>}
     {previewDialog}
   </section>;

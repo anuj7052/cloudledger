@@ -227,6 +227,8 @@ INDEXES = [
 
 # Columns added after the first release, applied to databases that already exist.
 MIGRATIONS = {
+    # Mail inbox folders: inbox / archive / deleted (folder_from: where a deleted mail goes back to).
+    "billing_mail_items": {"folder": "TEXT NOT NULL DEFAULT 'inbox'", "folder_from": "TEXT NOT NULL DEFAULT ''"},
     "billing_changes": {"reason": "TEXT NOT NULL DEFAULT ''"},
     "billing_ledger": {"distributor": "TEXT NOT NULL DEFAULT ''", "distributor_invoice": "TEXT NOT NULL DEFAULT ''", "billing_type": "TEXT NOT NULL DEFAULT 'Azure usage'", "received_amount": "TEXT", "received_on": "TEXT NOT NULL DEFAULT ''", "cost_scope": "TEXT NOT NULL DEFAULT 'subscription'", "proof_documents": "TEXT NOT NULL DEFAULT '[]'"},
     "billing_workloads": {"owner": "TEXT NOT NULL DEFAULT ''"},

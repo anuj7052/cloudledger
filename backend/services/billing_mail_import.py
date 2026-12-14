@@ -779,7 +779,7 @@ async def released(db, owner, kind, ids):
                 await db.execute('UPDATE billing_mail_items SET created=? WHERE owner_id=? AND id=?', (json.dumps(left), owner, row['id']))
                 continue
             detail = f"Deleted from {WHERE[kind]}. Back in Rejected: choose the type and Approve to file it again."
-            await db.execute("UPDATE billing_mail_items SET status='undone',created='[]',detail=? WHERE owner_id=? AND id=?", (detail, owner, row['id']))
+            await db.execute("UPDATE billing_mail_items SET status='undone',created='[]',detail=?,folder='inbox',folder_from='' WHERE owner_id=? AND id=?", (detail, owner, row['id']))
             await ledger.audit(db, owner, ACTOR, 'mail_item', row['id'], 'released', {'status': row['status']}, {'status': 'undone', 'deleted': kind})
 
 

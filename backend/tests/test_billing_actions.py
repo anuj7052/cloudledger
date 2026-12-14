@@ -264,3 +264,36 @@ async def test_quote_linked_to_po_on_create(db):  # noqa: F811
     assert q['service_id'] == s['id']
     with pytest.raises(HTTPException):
         await quotes.create_quote(other['id'], quotes.QuoteInput(title='x', service_id=s['id']), USER, db)
+
+
+@pytest.mark.asyncio
+async def test_inbox_archive_deleted_undo_and_delete_forever(db, monkeypatch):  # noqa: F811
+    deleted = []
+
+    async def fake_delete(owner, customer, path):
+        deleted.append(path)
+    monkeypatch.setattr(mail_routes.blob, 'delete', fake_delete)
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme'), USER, db)
+    stored = [{'name': 'q.pdf', 'path': f'workspace-1/customer-{c["id"]}/mail/x/q.pdf'}, {'name': 'message.eml', 'path': f'workspace-1/customer-{c["id"]}/mail/x/message.eml'}]
+    for item, status, created in (('n1', 'review', []), ('f1', 'approved', [{'type': 'quote', 'id': 'q1'}])):
+        await db.execute("INSERT INTO billing_mail_items(id,owner_id,message_id,part_id,kind,status,customer_id,filename,fields,created) VALUES(?,1,?,'a','quote',?,?,'q.pdf',?,?)",
+                         (item, item, status, c['id'], json.dumps({'stored': stored}), json.dumps(created)))
+    await db.commit()
+    folder = lambda i: ledger.one(db, 'SELECT folder,folder_from,status FROM billing_mail_items WHERE id=?', (i,))  # noqa: E731
+    with pytest.raises(HTTPException):  # another workspace cannot touch it
+        await mail_routes.move_folder(mail_routes.FolderInput(ids=['n1'], folder='archive'), OTHER, db)
+    await mail_routes.move_folder(mail_routes.FolderInput(ids=['n1', 'f1'], folder='archive'), USER, db)
+    assert (await folder('n1'))['folder'] == 'archive'
+    await mail_routes.move_folder(mail_routes.FolderInput(ids=['n1'], folder='deleted'), USER, db)
+    assert await folder('n1') == {'folder': 'deleted', 'folder_from': 'archive', 'status': 'review'}
+    await mail_routes.move_folder(mail_routes.FolderInput(ids=['n1'], folder='restore'), USER, db)  # undo: back where it was
+    assert (await folder('n1'))['folder'] == 'archive'
+    with pytest.raises(HTTPException):  # only from Deleted
+        await mail_routes.purge('n1', USER, db)
+    await mail_routes.move_folder(mail_routes.FolderInput(ids=['n1', 'f1'], folder='deleted'), USER, db)
+    assert await mail_routes.purge('n1', USER, db) == {'deleted_files': 2, 'records_kept': 0}
+    assert deleted == [s['path'] for s in stored]
+    # A filed mail keeps its quotation and files; only the mail leaves the list.
+    assert await mail_routes.purge('f1', USER, db) == {'deleted_files': 0, 'records_kept': 1}
+    assert (await folder('f1'))['status'] == 'removed'
+    assert not (await mail_routes.list_items('', '', USER, db))['items']
