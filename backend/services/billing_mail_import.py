@@ -17,6 +17,7 @@ an approval document. Nothing here is final: every change starts as "review".
 """
 import asyncio
 import json
+import logging
 import re
 import time
 import uuid
@@ -41,6 +42,8 @@ RUN_SECONDS = 150
 ACTOR = 'mail-import'
 GSTIN = re.compile(r'\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b')
 BUYER_GSTIN = re.compile(r'(?:buyer|bill(?:ed)?\s*to|customer|ship\s*to|purchaser|client)[\s\S]{0,250}?(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])', re.I)
+
+log = logging.getLogger(__name__)
 
 
 def buyer_gstin(text):
@@ -713,10 +716,13 @@ async def file_as(db, owner, item, kind, customer):
         raise HTTPException(409, 'The saved copy of this file was not found, so it cannot be filed.')
     folder = file['path'].split('/')[1].removeprefix('customer-') if file['path'].count('/') >= 2 else ''
     content = await blob.download(owner, folder, file['path'])
+    # Storage is not part of the database transaction: old copies are deleted only
+    # at the end, so a filing that fails half-way leaves every file where it was.
+    later = []
     if item['status'] in ('review', 'approved'):
         # Keep the customer we are filing into, even if this import created it.
         keep = [c for c in json.loads(item.get('created') or '[]') if not (c.get('type') == 'customer' and c.get('id') == customer['id'])]
-        await undo(db, owner, {**item, 'created': json.dumps(keep)})
+        await undo(db, owner, {**item, 'created': json.dumps(keep)}, later)
     if folder != customer['id']:
         # Came in as "customer not found": move the copies into this customer's storage.
         moved = []
@@ -725,10 +731,7 @@ async def file_as(db, owner, item, kind, customer):
             data = content if f is file else await blob.download(owner, old, f['path'])
             saved = await blob.upload(owner, customer['id'], 'mail', f['path'].rsplit('/', 2)[-2] if f['path'].count('/') >= 3 else 'moved', f['path'].rsplit('/', 1)[-1], data)
             moved.append({**f, 'path': saved['id'], 'stored': saved.get('stored', '')})
-            try:
-                await blob.delete(owner, old, f['path'])
-            except HTTPException:
-                pass
+            later.append((old, f['path']))
         file = moved[stored.index(file)]
         stored = moved
     filename = file['name']
@@ -755,6 +758,11 @@ async def file_as(db, owner, item, kind, customer):
                      (kind, status, customer['id'], title[:300], detail[:2000], json.dumps({**fields, 'stored': stored}, default=str)[:20000], json.dumps(created), owner, item['id']))
     for c in created:
         await ledger.audit(db, owner, ACTOR, c['type'] if c['type'] != 'service_fields' else 'service', c['id'], 'filed', {}, {'mail_item': item['id'], 'as': kind})
+    for old_folder, path in later:
+        try:
+            await blob.delete(owner, old_folder, path)
+        except HTTPException:
+            log.warning('mail filing: old copy could not be deleted', extra={'mail_item': item['id']})
     return status
 
 
@@ -783,9 +791,10 @@ async def released(db, owner, kind, ids):
             await ledger.audit(db, owner, ACTOR, 'mail_item', row['id'], 'released', {'status': row['status']}, {'status': 'undone', 'deleted': kind})
 
 
-async def undo(db, owner, item):
+async def undo(db, owner, item, later=None):
     """Remove what the import created, newest first. Records a person has since
-    edited are kept when deleting them would lose their work."""
+    edited are kept when deleting them would lose their work. With `later`, stored
+    files are only listed there, to be deleted once the whole change has succeeded."""
     created = json.loads(item.get('created') or '[]')
     removed = []
     for c in reversed(created):
@@ -793,7 +802,10 @@ async def undo(db, owner, item):
         if kind == 'service_file':
             row = await ledger.one(db, 'SELECT * FROM billing_service_files WHERE owner_id=? AND id=?', (owner, key))
             if row:
-                await blob.delete(owner, row['customer_id'], row['item_id'])
+                if later is None:
+                    await blob.delete(owner, row['customer_id'], row['item_id'])
+                else:
+                    later.append((row['customer_id'], row['item_id']))
                 await db.execute('DELETE FROM billing_service_files WHERE owner_id=? AND id=?', (owner, key))
                 removed.append(kind)
         elif kind == 'service_note':

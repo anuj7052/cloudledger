@@ -144,7 +144,7 @@ function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
     {!!customer.archived && <BillingNotice>This customer is archived. Restore it in Customer details to make changes.</BillingNotice>}
     {error && <BillingNotice error>{error}</BillingNotice>}{message && <BillingNotice>{message}</BillingNotice>}
     <ProfileTabs value={view} onChange={setView} items={[['timeline', 'Timeline', History], ['quotes', 'Quotations', FileSignature], ['services', 'Services & POs', Layers], ['monthly', 'Monthly billing', CalendarRange], ['bills', 'Bills & uploads', FileText, pending], ['mail', 'Mail', Mail], ['crm', 'CRM', Handshake], ['details', 'Customer details', Building2]]} />
-    {view === 'mail' && <div className="space-y-3"><MailInbox customerId={customer.id} canEdit={canEdit} /><OutlookConversations customerId={customer.id} canEdit={canEdit} /></div>}
+    {view === 'mail' && <div className="space-y-3"><MailInbox customerId={customer.id} customers={[customer]} canEdit={canEdit} onChanged={refresh} /><OutlookConversations customerId={customer.id} canEdit={canEdit} /></div>}
     {view === 'timeline' && <CustomerTimeline key={`${params.get('mode') || ''}:${params.get('step') || ''}`} customer={customer} canEdit={canEdit} initialMode={params.get('mode') === 'trail' ? 'trail' : 'events'} focusStep={Number(params.get('step')) || 0} onOpenView={v => setView(v)} onOpenMonth={month => setParams(p => { const n = new URLSearchParams(p); n.set('view', 'monthly'); n.set('month', month); n.delete('review'); return n; })} />}
     {view === 'quotes' && <CustomerQuotes customer={customer} canEdit={canEdit} />}
     {view === 'crm' && <CustomerCrm customer={customer} canEdit={canEdit} onCustomerChanged={onCustomerChanged} />}

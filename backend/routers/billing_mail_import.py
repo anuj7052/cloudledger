@@ -316,8 +316,23 @@ class FileInput(BaseModel):
     customer_id: str = Field(default='', max_length=64)
 
 
+FILING: dict[str, asyncio.Lock] = {}
+
+
 @router.post('/mail-import/{item_id}/file')
 async def file_item(item_id: str, body: FileInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    # One filing at a time per item: a double click must not file the same mail twice.
+    lock = FILING.setdefault(f"{user['account_id']}:{item_id}", asyncio.Lock())
+    if lock.locked():
+        raise HTTPException(409, 'This file is already being filed. Wait a moment.')
+    async with lock:
+        try:
+            return await _file_item(item_id, body, user, db)
+        finally:
+            FILING.pop(f"{user['account_id']}:{item_id}", None)
+
+
+async def _file_item(item_id, body, user, db):
     """Approve as the chosen type: a bill goes to Bills, a PO / BOQ to Services & POs,
     a quotation to Quotations, anything else to the customer's files."""
     owner = user['account_id']

@@ -33,10 +33,9 @@ const ago = iso => {
 
 function recordLink(item) {
   if (!item.customer_id) return '';
-  if (item.kind === 'document') return `/azure-billing?customer=${encodeURIComponent(item.customer_id)}&view=timeline`;
-  const view = item.kind === 'invoice' ? 'monthly' : item.kind === 'quote' ? 'quotes' : 'services';
-  const month = item.kind === 'invoice' && item.fields?.period ? `&month=${item.fields.period}&review=1` : '';
-  return `/azure-billing?customer=${encodeURIComponent(item.customer_id)}&view=${view}${month}`;
+  // Where an approved file is filed: bills under Bills & uploads (never Monthly billing).
+  const view = { invoice: 'bills', quote: 'quotes', po: 'services', boq: 'services', approval: 'services' }[item.kind] || 'timeline';
+  return `/azure-billing?customer=${encodeURIComponent(item.customer_id)}&view=${view}${item.kind === 'invoice' ? '&review=1' : ''}`;
 }
 
 
@@ -101,7 +100,7 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
 
   const act = async (key, fn, done) => {
     setBusy(key); setError('');
-    try { const r = await fn(); if (done) toast.success(typeof done === 'function' ? done(r) : done); await load(); onChanged?.(); } catch (e) { setError(errorMessage(e)); } finally { setBusy(''); }
+    try { const r = await fn(); if (done) toast.success(typeof done === 'function' ? done(r) : done); await load(); onChanged?.(); } catch (e) { const m = errorMessage(e); setError(m); toast.error(m, { duration: 8000 }); } finally { setBusy(''); }
   };
   const REREAD = { updated: 'suggestion refreshed', unchanged: 'already right', not_read: 'still not readable', kept: 'already checked, kept', no_file: 'file missing', failed: 'failed' };
   const rereadSummary = counts => Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `${n} ${REREAD[k] || k}`).join(', ') || 'No imported bills to read';
@@ -133,10 +132,11 @@ export default function MailInbox({ customerId = '', customers = [], canEdit = f
     && act(item.id, () => api.purgeMailItem(item.id), 'Deleted forever');
   const restore = item => window.confirm(`Undo delete? ${item.filename || 'This mail'} goes back to ${item.folder_from === 'archive' ? 'Archive' : 'Inbox'}.`)
     && moveTo([item], 'restore');
-  const where = { invoice: 'Bills', po: 'Services & POs', boq: 'Services & POs', quote: 'Quotations', document: 'the customer’s files' };
+  const where = { invoice: 'Bills & uploads (to check)', po: 'Services & POs', boq: 'Services & POs', quote: 'Quotations', document: 'the customer’s Timeline' };
   const fileItem = (item, kind, customer, after) => {
     const same = ['approved', 'saved'].includes(item.status) && kind === item.kind && customer === item.customer_id;
-    return act(item.id, async () => { await api.fileMailItem(item.id, kind, customer); after?.(); }, same ? `Approved: stays in ${where[kind]}` : `Approved: moved to ${where[kind]}`);
+    const name = (customers.find(c => c.id === customer) || {}).name || item.customer_name || 'the customer';
+    return act(item.id, async () => { await api.fileMailItem(item.id, kind, customer); after?.(); }, same ? `Approved: stays in ${name} → ${where[kind]}` : `Approved: filed in ${name} → ${where[kind]}`);
   };
   const rejectNew = (item, after) => (item.status === 'unmatched'
     ? act(item.id, async () => { await api.ignoreMailItem(item.id); after?.(); }, 'Rejected')
