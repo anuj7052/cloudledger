@@ -68,3 +68,32 @@ async def test_failed_move_keeps_the_po_file(db, store, monkeypatch):  # noqa: F
     assert all(p in store for p in paths.values())  # nothing deleted from storage
     item = (await routes.list_items('', '', USER, db))['items'][0]
     assert item['status'] == 'approved' and item['kind'] == 'po'
+
+
+def test_known_fields_skip_a_second_read():
+    item = {'kind': 'invoice', 'fields': '{"invoice_number": "INV-7", "total_amount": "118", "stored": [], "document_id": "d1", "period": "2026-04"}'}
+    assert importer.known_fields(item, 'invoice') == {'invoice_number': 'INV-7', 'total_amount': '118'}
+    assert importer.known_fields(item, 'quote') == {'invoice_number': 'INV-7', 'total_amount': '118'}  # same reader
+    assert importer.known_fields(item, 'po') is None  # another reader: read again
+    assert importer.known_fields(item, 'document') is None
+    assert importer.known_fields({'kind': 'po', 'fields': '{"stored": [], "attachment_id": "x"}'}, 'po') is None  # nothing read before
+
+
+@pytest.mark.asyncio
+async def test_approve_does_not_run_ocr_again(db, store, monkeypatch):  # noqa: F811
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme Retail Pvt Ltd', contact_email='ravi@acmeretail.in'), USER, db)
+    await ledger_routes.create_workload(c['id'], ledger_routes.WorkloadInput(name='Prod'), USER, db)
+    monkeypatch.setattr(importer.billing_po, 'extract_po', None)
+    calls = []
+
+    async def extract(content, extension, ocr):
+        calls.append(1)
+        return {'suggestions': {'invoice_number': 'INV-77', 'total_amount': '118.00'}}, None
+    monkeypatch.setattr(importer.invoices, 'extract_invoice', extract)
+    graph = FakeGraph([msg('m1', 'Invoice', 'ravi@acmeretail.in')], files={('m1', 'a1'): ('Invoice INV-77.pdf', b'%PDF-1.4 x')})
+    await importer.run(db, 1, graph)
+    item = (await routes.list_items('', '', USER, db))['items'][0]
+    assert item['kind'] == 'invoice' and len(calls) == 1
+    await routes.file_item(item['id'], routes.FileInput(kind='invoice', customer_id=c['id']), USER, db)
+    assert len(calls) == 1  # approving reused what the import read
+    assert (await where(db, c['id']))['invoice'] == 1

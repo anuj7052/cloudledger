@@ -37,9 +37,9 @@ function Kpi({ label, value, hint }) {
 }
 
 function csv(rows) {
-  const head = ['Ticket', 'Customer', 'Subject', 'Status', 'Priority', 'Requester', 'Opened', 'Resolved', 'Resolution hours', 'Open days'];
+  const head = ['Ticket', 'Customer', 'Subject', 'Type', 'Status', 'Priority', 'Requester', 'Opened', 'Resolved', 'Resolution hours', 'Open days'];
   const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  return [head, ...rows.map(t => [t.id, t.customer, t.subject, t.status, t.priority, t.requester, t.opened_at, t.resolved_at, t.resolution_hours, t.open_days])].map(r => r.map(esc).join(',')).join('\n');
+  return [head, ...rows.map(t => [t.id, t.customer, t.subject, t.type, t.status, t.priority, t.requester, t.opened_at, t.resolved_at, t.resolution_hours, t.open_days])].map(r => r.map(esc).join(',')).join('\n');
 }
 
 export default function TicketReport({ customerId = '', canEdit = false, compact = false }) {
@@ -57,16 +57,17 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(null);
   const [syncing, setSyncing] = useState(false);
+  const [type, setType] = useState('');
 
   const range = kind === 'custom' ? custom : periodRange(kind, value, now);
   const load = useCallback(() => {
     if (!range.start || !range.end || range.end < range.start) return;
     setLoading(true);
-    api.getTicketReport({ start: range.start, end: range.end, ...(customer ? { customer_id: customer } : {}) })
+    api.getTicketReport({ start: range.start, end: range.end, ...(customer ? { customer_id: customer } : {}), ...(type ? { type } : {}) })
       .then(d => { setData(d); setError(''); })
       .catch(e => setError(errorMessage(e)))
       .finally(() => setLoading(false));
-  }, [range.start, range.end, customer]);
+  }, [range.start, range.end, customer, type]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (!customerId) api.listBillingCustomers().then(r => setCustomers((r.items || r || []).filter(c => c.crm_account_id))).catch(() => {}); }, [customerId]);
 
@@ -85,7 +86,7 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
       if (show === 'range' && !t.in_range) return false;
       if (show === 'open' && !isOpen) return false;
       if (show === 'resolved' && (isOpen || !t.in_range)) return false;
-      return !words || `${t.id} ${t.subject} ${t.customer} ${t.requester}`.toLowerCase().includes(words);
+      return !words || `${t.id} ${t.subject} ${t.customer} ${t.requester} ${t.type}`.toLowerCase().includes(words);
     });
   }, [data, show, q]);
 
@@ -109,6 +110,12 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
       <button type="button" className={`${btn} ${customerId ? 'ml-auto' : ''}`} onClick={load} disabled={loading} title="Reload the report">{loading ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}Refresh</button>
       {canEdit && !customerId && <button type="button" className={btn} onClick={syncAll} disabled={syncing || data?.sync?.running} title="Fetch every ticket (full history the first time, then only changes) from Freshdesk">{syncing || data?.sync?.running ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}Fetch all tickets</button>}
     </div>
+
+    {(data?.type_options?.length > 0 || type) && <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 p-2" role="group" aria-label="Ticket type">
+      <span className="px-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Type</span>
+      <button type="button" aria-pressed={!type} className={chip(!type)} onClick={() => setType('')}>All types</button>
+      {[...new Set([...(data?.type_options || []), ...(type ? [type] : [])])].map(o => <button key={o} type="button" aria-pressed={type === o} className={chip(type === o)} onClick={() => setType(o)}>{o}</button>)}
+    </div>}
 
     {error && <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600">{error}</p>}
     {!data && !error && <p className="flex items-center gap-2 text-sm text-slate-400"><Loader2 className="h-4 w-4 animate-spin" />Loading tickets…</p>}
@@ -159,12 +166,21 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
               {!data.customers.length && <tr><td colSpan={5} className="px-4 py-6 text-center text-slate-500">No tickets in this period.</td></tr>}</tbody>
           </table></div>
         </div>}
+        <div className="space-y-4">
+        {!type && data.types?.length > 0 && <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
+          <p className="border-b border-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-100">By type</p>
+          <table className="w-full text-sm">
+            <thead className="text-left text-[11px] uppercase tracking-wide text-slate-500"><tr><th className="px-4 py-2">Type</th><th className="px-3 py-2 text-right">Created</th><th className="px-3 py-2 text-right">Resolved</th><th className="px-4 py-2 text-right">Open now</th></tr></thead>
+            <tbody>{data.types.map(x => <tr key={x.type} className="border-t border-slate-800 hover:bg-slate-800/50"><td className="px-4 py-2"><button type="button" className="text-left font-medium text-slate-100 hover:text-[#c2410c]" onClick={() => setType(x.type)}>{x.type}</button></td><td className="px-3 py-2 text-right tabular-nums">{x.created}</td><td className="px-3 py-2 text-right tabular-nums">{x.resolved}</td><td className={`px-4 py-2 text-right tabular-nums ${x.open_now ? 'text-amber-600' : ''}`}>{x.open_now}</td></tr>)}</tbody>
+          </table>
+        </div>}
         <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
           <p className="border-b border-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-100">By priority</p>
           <table className="w-full text-sm">
             <thead className="text-left text-[11px] uppercase tracking-wide text-slate-500"><tr><th className="px-4 py-2">Priority</th><th className="px-3 py-2 text-right">Created</th><th className="px-3 py-2 text-right">Resolved</th><th className="px-4 py-2 text-right">Open now</th></tr></thead>
             <tbody>{data.priorities.filter(p => p.created || p.resolved || p.open_now).map(p => <tr key={p.priority} className="border-t border-slate-800"><td className="px-4 py-2">{p.priority}</td><td className="px-3 py-2 text-right tabular-nums">{p.created}</td><td className="px-3 py-2 text-right tabular-nums">{p.resolved}</td><td className="px-4 py-2 text-right tabular-nums">{p.open_now}</td></tr>)}</tbody>
           </table>
+        </div>
         </div>
       </div>
 
@@ -176,16 +192,17 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
           <button type="button" className={btn} onClick={() => downloadBlob(new Blob([csv(tickets)], { type: 'text/csv' }), `tickets-${data.start}-to-${data.end}.csv`)}><Download className="h-3 w-3" />CSV</button>
         </div>
         <div className="max-h-[32rem] overflow-auto"><table className="w-full text-sm">
-          <thead className="sticky top-0 bg-slate-900 text-left text-[11px] uppercase tracking-wide text-slate-500"><tr><th className="px-4 py-2">Ticket</th>{!customer && <th className="px-3 py-2">Customer</th>}<th className="px-3 py-2">Status</th><th className="px-3 py-2">Priority</th><th className="px-3 py-2">Opened</th><th className="px-3 py-2">Resolved</th><th className="px-4 py-2 text-right">Took / age</th></tr></thead>
+          <thead className="sticky top-0 bg-slate-900 text-left text-[11px] uppercase tracking-wide text-slate-500"><tr><th className="px-4 py-2">Ticket</th>{!customer && <th className="px-3 py-2">Customer</th>}<th className="px-3 py-2">Type</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Priority</th><th className="px-3 py-2">Opened</th><th className="px-3 py-2">Resolved</th><th className="px-4 py-2 text-right">Took / age</th></tr></thead>
           <tbody>{tickets.slice(0, 500).map(x => <tr key={`${x.customer_id}-${x.id}`} className="border-t border-slate-800 hover:bg-slate-800/50">
             <td className="max-w-[28rem] px-4 py-2"><button type="button" className="block truncate text-left font-medium text-slate-100 hover:text-[#c2410c]" onClick={() => setOpen(x)} title={x.subject}>#{x.id} {x.subject}</button><span className="text-[11px] text-slate-500">{x.requester}</span></td>
             {!customer && <td className="px-3 py-2 text-slate-300">{x.customer}</td>}
+            <td className="px-3 py-2">{x.type && x.type !== 'No type' ? <button type="button" onClick={() => setType(x.type)} className="whitespace-nowrap rounded-full bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-600 hover:bg-sky-500/20">{x.type}</button> : <span className="text-[11px] text-slate-500">—</span>}</td>
             <td className="px-3 py-2"><span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${DONE_CODES.includes(x.status_code) ? 'bg-emerald-500/10 text-emerald-600' : 'bg-amber-500/10 text-amber-600'}`}>{x.status}</span></td>
             <td className="px-3 py-2 text-slate-400">{x.priority}</td>
             <td className="whitespace-nowrap px-3 py-2 text-slate-400">{day(x.opened_at)}</td>
             <td className="whitespace-nowrap px-3 py-2 text-slate-400">{x.resolved_at ? day(x.resolved_at) : '—'}</td>
             <td className="whitespace-nowrap px-4 py-2 text-right text-slate-400">{x.resolution_hours != null ? hours(x.resolution_hours) : x.open_days != null ? `open ${x.open_days} d` : '—'}</td></tr>)}
-            {!tickets.length && <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-500">No tickets match.</td></tr>}</tbody>
+            {!tickets.length && <tr><td colSpan={8} className="px-4 py-6 text-center text-slate-500">No tickets match.</td></tr>}</tbody>
         </table></div>
         {tickets.length > 500 && <p className="border-t border-slate-800 px-4 py-2 text-xs text-slate-500">Showing 500 of {tickets.length}. Download the CSV for all, or narrow the period.</p>}
       </div>

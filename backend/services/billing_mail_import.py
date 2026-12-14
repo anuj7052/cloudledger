@@ -347,8 +347,21 @@ def mail_line(message):
 
 # ------------------------------------------------------------ one document
 
-async def read_document(kind, content, extension, filename='', ocr=None):
-    """(text, fields) read from the file; never raises."""
+# Which reader a kind uses: a file already read the same way is not sent to OCR again.
+READER = {'po': 'po', 'boq': 'po', 'invoice': 'invoice', 'quote': 'invoice'}
+DERIVED = ('stored', 'attachment_id', 'service_id', 'quote_id', 'document_id', 'distributor', 'period')
+
+
+def known_fields(item, kind):
+    """Values the import already read from this file with the reader `kind` uses, or None."""
+    if READER.get(kind) is None or READER.get(kind) != READER.get(item.get('kind')):
+        return None
+    fields = {k: v for k, v in json.loads(item.get('fields') or '{}').items() if k not in DERIVED}
+    return fields or None
+
+
+async def read_document(kind, content, extension, filename='', ocr=None, known=None):
+    """(text, fields) read from the file; never raises. `known`: fields read before, so OCR is skipped."""
     text = ''
     try:
         text = await asyncio.to_thread(invoices.read_text, content, extension)
@@ -356,7 +369,9 @@ async def read_document(kind, content, extension, filename='', ocr=None):
         text = ''
     fields = {}
     try:
-        if kind in ('po', 'boq'):
+        if known is not None:
+            fields = dict(known)
+        elif kind in ('po', 'boq'):
             result = await asyncio.wait_for(billing_po.extract_po(content, extension, ocr), timeout=45)
             fields = dict(result.get('fields') or {})
         else:
@@ -745,7 +760,8 @@ async def file_as(db, owner, item, kind, customer):
         customers, services, distributors = await load(db, owner)
         mailbox = (await ledger.one(db, 'SELECT mailbox FROM billing_mail_sync WHERE owner_id=?', (owner,)) or {}).get('mailbox', '')
         state = {'customers': customers, 'services': services, 'distributors': distributors, 'stored': stored, 'internal': domain_of(mailbox)}
-        text, fields = await read_document(kind, content, Path(filename).suffix.lower(), filename, await workspace_config.ocr(owner))
+        known = known_fields(item, kind)
+        text, fields = await read_document(kind, content, Path(filename).suffix.lower(), filename, None if known else await workspace_config.ocr(owner), known=known)
         if kind == 'invoice' and not (fields.get('net_amount') or fields.get('total_amount')):
             for k, v in invoices.amounts(item.get('mail_subject') or '').items():
                 fields.setdefault(k, v)

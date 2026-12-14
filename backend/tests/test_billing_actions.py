@@ -52,7 +52,7 @@ async def test_approve_files_bill_reject_takes_it_out_remove_deletes_file(db, mo
     async def fake_download(owner, customer, path):
         return b'%PDF-1.4 invoice'
 
-    async def fake_read(kind, content, ext, filename='', ocr=None):
+    async def fake_read(kind, content, ext, filename='', ocr=None, known=None):
         return 'Invoice INV-9', {'invoice_number': 'INV-9', 'net_amount': '100'}
     monkeypatch.setattr(importer.blob, 'download', fake_download)
     monkeypatch.setattr(importer, 'read_document', fake_read)
@@ -96,7 +96,7 @@ async def test_approve_as_chosen_type(db, monkeypatch):  # noqa: F811
     async def fake_delete(owner, customer, path):
         deleted.append(path)
 
-    async def fake_read(kind, content, ext, filename='', ocr=None):
+    async def fake_read(kind, content, ext, filename='', ocr=None, known=None):
         return 'PO 3800003584', ({'po_number': '3800003584'} if kind == 'po' else {'quote_number': 'Q-9', 'net_amount': '1195'})
     for mod in (importer.blob, mail_routes.blob):
         monkeypatch.setattr(mod, 'download', fake_download)
@@ -134,7 +134,7 @@ async def test_mailed_bill_never_touches_monthly_billing(db, monkeypatch):  # no
     async def fake_download(owner, customer, path):
         return b'%PDF-1.4 invoice'
 
-    async def fake_read(kind, content, ext, filename='', ocr=None):
+    async def fake_read(kind, content, ext, filename='', ocr=None, known=None):
         return 'Invoice INV-7 total 5000', {'invoice_number': 'INV-7', 'net_amount': '5000', 'currency': 'INR'}
     monkeypatch.setattr(importer.blob, 'download', fake_download)
     monkeypatch.setattr(importer, 'read_document', fake_read)
@@ -182,7 +182,7 @@ async def test_rejected_can_be_filed_and_filed_can_be_rejected(db, monkeypatch):
     async def fake_download(owner, customer, path):
         return b'%PDF-1.4 quote'
 
-    async def fake_read(kind, content, ext, filename='', ocr=None):
+    async def fake_read(kind, content, ext, filename='', ocr=None, known=None):
         return 'Quote Q-5', {'quote_number': 'Q-5'}
     monkeypatch.setattr(importer.blob, 'download', fake_download)
     monkeypatch.setattr(importer, 'read_document', fake_read)

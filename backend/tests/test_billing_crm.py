@@ -274,3 +274,16 @@ def test_ticket_report_counts_by_month_customer_priority():
     assert r['priorities'][0]['priority'] == 'Urgent'
     old = next(x for x in r['tickets'] if x['id'] == 5)
     assert old['open_days'] == 546 and old['in_range'] is False
+
+
+def test_ticket_report_by_type():
+    from datetime import date
+    def row(i, kind, status=2):
+        return {'ticket_id': i, 'customer_id': 'a', 'subject': f'T{i}', 'status': 'x', 'status_code': status, 'priority': 'Low', 'priority_code': 1, 'type': kind,
+                'requester': '', 'opened_at': '2026-04-05T10:00:00Z', 'resolved_at': '', 'first_response_at': '', 'url': ''}
+    rows = [row(1, 'Azure'), row(2, 'Azure'), row(3, 'O365'), row(4, ''), row(5, ' M365 ')]
+    r = routes.ticket_report(rows, {'a': 'Acme'}, date(2026, 4, 1), date(2026, 4, 30), today=date(2026, 5, 1))
+    assert [(t['type'], t['created'], t['open_now']) for t in r['types']] == [('Azure', 2, 2), ('M365', 1, 1), ('O365', 1, 1), ('No type', 1, 1)]
+    assert {x['id']: x['type'] for x in r['tickets']}[4] == 'No type'
+    only = routes.ticket_report([x for x in rows if routes.type_of(x) == 'Azure'], {'a': 'Acme'}, date(2026, 4, 1), date(2026, 4, 30))
+    assert only['totals']['created'] == 2

@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 import aiosqlite
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from auth.dependencies import get_current_user, require_workspace_admin
@@ -347,11 +347,19 @@ def _months(start, end):
     return out
 
 
+NO_TYPE = 'No type'
+
+
+def type_of(row):
+    """The Freshdesk ticket Type (e.g. Azure, O365, M365), or 'No type'."""
+    return (row.get('type') or '').strip() or NO_TYPE
+
+
 def ticket_report(rows, names, start, end, today=None):
     """Created / resolved counts and times for [start, end] (IST dates), plus open now."""
     today = today or (datetime.now(timezone.utc).replace(tzinfo=None) + IST).date()
     months = {m: {'month': m, 'created': 0, 'resolved': 0} for m in _months(start, end)}
-    per_customer, per_priority = {}, {}
+    per_customer, per_priority, per_type = {}, {}, {}
     created = resolved = open_now = open_in_range = within_24h = 0
     resolution, first_response, listed = [], [], []
     for r in rows:
@@ -359,16 +367,19 @@ def ticket_report(rows, names, start, end, today=None):
         is_open = r['status_code'] not in (4, 5)
         c = per_customer.setdefault(r['customer_id'], {'customer_id': r['customer_id'], 'name': names.get(r['customer_id'], ''), 'created': 0, 'resolved': 0, 'open_now': 0, 'hours': []})
         p = per_priority.setdefault(r['priority'] or 'None', {'priority': r['priority'] or 'None', 'code': r['priority_code'] or 0, 'created': 0, 'resolved': 0, 'open_now': 0})
+        y = per_type.setdefault(type_of(r), {'type': type_of(r), 'created': 0, 'resolved': 0, 'open_now': 0})
         if is_open:
             open_now += 1
             c['open_now'] += 1
             p['open_now'] += 1
+            y['open_now'] += 1
         made_in = opened is not None and start <= opened.date() <= end
         done_in = not is_open and done is not None and start <= done.date() <= end
         if made_in:
             created += 1
             c['created'] += 1
             p['created'] += 1
+            y['created'] += 1
             months[opened.strftime('%Y-%m')]['created'] += 1
             open_in_range += is_open
             if (h := _hours(opened, first)) is not None:
@@ -377,6 +388,7 @@ def ticket_report(rows, names, start, end, today=None):
             resolved += 1
             c['resolved'] += 1
             p['resolved'] += 1
+            y['resolved'] += 1
             months[done.strftime('%Y-%m')]['resolved'] += 1
             if (h := _hours(opened, done)) is not None:
                 resolution.append(h)
@@ -385,7 +397,7 @@ def ticket_report(rows, names, start, end, today=None):
         if made_in or done_in or is_open:
             age = (today - opened.date()).days if opened and is_open else None
             listed.append({'id': r['ticket_id'], 'customer_id': r['customer_id'], 'customer': names.get(r['customer_id'], ''), 'subject': r['subject'],
-                           'status': r['status'], 'status_code': r['status_code'], 'priority': r['priority'], 'priority_code': r['priority_code'],
+                           'status': r['status'], 'status_code': r['status_code'], 'priority': r['priority'], 'priority_code': r['priority_code'], 'type': type_of(r),
                            'requester': r['requester'], 'opened_at': r['opened_at'], 'resolved_at': r['resolved_at'] if not is_open else '',
                            'resolution_hours': _hours(opened, done) if not is_open else None, 'open_days': age, 'url': r['url'],
                            'in_range': made_in or done_in})
@@ -401,11 +413,12 @@ def ticket_report(rows, names, start, end, today=None):
                        'resolution_rate_pct': round(100 * resolved / created) if created else None},
             'months': list(months.values()), 'customers': customers,
             'priorities': sorted(per_priority.values(), key=lambda p: -(p['code'] or 0)),
+            'types': sorted((t for t in per_type.values() if t['created'] or t['resolved'] or t['open_now']), key=lambda t: (t['type'] == NO_TYPE, -t['created'], -t['open_now'], t['type'])),
             'tickets': listed[:2000], 'tickets_total': len(listed)}
 
 
 @router.get('/crm/tickets/report')
-async def tickets_report(start: date, end: date, customer_id: str = '', user=Depends(get_current_user), db=Depends(get_db)):
+async def tickets_report(start: date, end: date, customer_id: str = '', ticket_type: str = Query('', alias='type', max_length=120), user=Depends(get_current_user), db=Depends(get_db)):
     """Ticket counts for a period: created, resolved, open now, resolution times; by month, customer and priority."""
     if end < start:
         raise HTTPException(422, 'The end date is before the start date.')
@@ -423,7 +436,14 @@ async def tickets_report(start: date, end: date, customer_id: str = '', user=Dep
         customers = [dict(r) for r in await cursor.fetchall()]
     async with db.execute('SELECT customer_id, MAX(synced_at) AS synced FROM billing_crm_tickets WHERE owner_id=? GROUP BY customer_id', (owner,)) as cursor:
         synced = {r[0]: r[1] for r in await cursor.fetchall()}
-    report = ticket_report(rows, {c['id']: c['name'] for c in customers}, start, end)
+    names = {c['id']: c['name'] for c in customers}
+    # Every type in the chosen period (for the filter), then the report for the chosen type only.
+    all_types = [t['type'] for t in ticket_report(rows, names, start, end)['types']]
+    if ticket_type:
+        rows = [r for r in rows if type_of(r) == ticket_type]
+    report = ticket_report(rows, names, start, end)
+    report['type_options'] = all_types
+    report['type'] = ticket_type
     linked = [c for c in customers if c['crm_account_id'] and (not customer_id or c['id'] == customer_id)]
     report['sync'] = {'linked': len(linked), 'with_tickets': sum(1 for c in linked if c['id'] in synced),
                       'last_synced': max(synced.values(), default=''), 'running': owner in _manual}

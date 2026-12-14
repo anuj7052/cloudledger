@@ -29,7 +29,7 @@ const PO_ACCEPT = '.pdf,.png,.jpg,.jpeg,.xlsx,.csv,.txt,.docx,.doc,.xls,.msg,.em
 const READ_LABELS = { po_number: 'PO number', po_date: 'PO date', activated_on: 'Activated on', boq_ref: 'BOQ', name: 'Service', monthly_cost: 'Monthly cost', description: 'Description', currency: 'Currency' };
 
 /* Picks a PO file, asks the server to read it, and reports what was found. */
-function PoReader({ file, scan, onPick, onRemove }) {
+function PoReader({ file, scan, onPick, onRemove, onSharePoint }) {
   const ref = useRef(null);
   const [drag, setDrag] = useState(false);
   const pick = list => { const f = list?.[0]; if (f) onPick(f); if (ref.current) ref.current.value = ''; };
@@ -40,7 +40,8 @@ function PoReader({ file, scan, onPick, onRemove }) {
         <input ref={ref} type="file" accept={PO_ACCEPT} className="hidden" onChange={e => pick(e.target.files)} />
         <ScanText className="mx-auto text-[#ea580c]" size={22} />
         <p className="mt-1.5 text-sm font-medium text-slate-200">Drop the PO here, or <button type="button" className="font-semibold text-[#c2410c] underline-offset-2 hover:underline" onClick={() => ref.current?.click()}>choose a file</button></p>
-        <p className="mt-0.5 text-xs text-slate-500">PDF, scan or photo. We read it and fill the form; the file is attached as the PO document when you save.</p>
+        <p className="mt-0.5 text-xs text-slate-500">PDF, scan or photo. We read it and fill the form; the file is attached as the PO document when you save. Or just type the details below.</p>
+        {onSharePoint && <button type="button" className={`${ghost} mx-auto mt-2 h-8 py-0 text-xs`} onClick={onSharePoint}><CloudDownload size={13} />Pick from SharePoint</button>}
       </div>
     );
   }
@@ -118,8 +119,9 @@ function SharePointPicker({ customerName, onPick, onClose, kindLabel = 'PO' }) {
   );
 }
 
-function ServiceForm({ initial, customerId, subscriptions, onSave, onCancel, busy, startFile }) {
+function ServiceForm({ initial, customerId, customerName = '', poSource = false, subscriptions, onSave, onCancel, busy, startFile }) {
   const [form, setForm] = useState(initial);
+  const [picking, setPicking] = useState(false);
   const [file, setFile] = useState(null);
   const [scan, setScan] = useState(null);
   const [filled, setFilled] = useState({});
@@ -146,7 +148,8 @@ function ServiceForm({ initial, customerId, subscriptions, onSave, onCancel, bus
     <Modal title={initial.id ? 'Edit PO / service' : 'New PO / service'} subtitle={subscriptions.find(w => w.id === form.workload_id)?.name} icon={FileText} onClose={onCancel} busy={busy}
       footer={<div className="flex items-center justify-end gap-2">{file && !reading && <span className="mr-auto hidden items-center gap-1 text-xs text-slate-500 sm:inline-flex"><Paperclip size={12} />PO file will be attached</span>}<button type="button" className={ghost} onClick={onCancel}>Cancel</button><button form="service-form" className={primary} disabled={busy || reading || !form.name.trim() || !form.workload_id}>{busy && <Loader2 size={15} className="animate-spin" />}Save PO</button></div>}>
     <form id="service-form" className="space-y-4" onSubmit={e => { e.preventDefault(); onSave({ ...form, monthly_cost: form.monthly_cost === '' ? null : form.monthly_cost }, file); }}>
-      <PoReader file={file} scan={scan} onPick={read} onRemove={() => { setFile(null); setScan(null); setFilled({}); }} />
+      <PoReader file={file} scan={scan} onPick={read} onRemove={() => { setFile(null); setScan(null); setFilled({}); }} onSharePoint={poSource ? () => setPicking(true) : null} />
+      {picking && <SharePointPicker customerName={customerName} onClose={() => setPicking(false)} onPick={f => { setPicking(false); read(f); }} />}
       <div className="grid gap-4 sm:grid-cols-2">
         {!initial.id && <label className="block text-xs text-slate-400 sm:col-span-2">Subscription<select className={field} value={form.workload_id || ''} onChange={e => set({ workload_id: e.target.value })} required>{subscriptions.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></label>}
         {input('po_number', 'PO number', { placeholder: 'e.g. PO-2026-0142' })}
@@ -207,11 +210,11 @@ function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted, 
   const download = async f => { try { const blob = await api.downloadBillingServiceFile(f.id); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = f.filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); } catch (e) { toast.error(errorMessage(e)); } };
   const missing = [!service.po_number && 'PO', !service.files.some(f => f.kind === 'po') && 'PO document'].filter(Boolean);
   return (
-    <article className="bg-slate-950/30 p-5">
+    <article className="rounded-xl border border-slate-800 bg-slate-900 p-5 shadow-sm">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2"><h3 className="text-base font-semibold text-slate-100">{service.name}</h3><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${statusClass}`}>{status}</span>{missing.length > 0 && <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-xs text-amber-600">Missing: {missing.join(', ')}</span>}</div>
-          <p className="mt-1 text-xs text-slate-500">Subscription: {subName}</p>
+          <p className="mt-1 text-xs text-slate-500">{service.po_number ? `PO ${service.po_number} · ` : ''}Subscription: {subName}</p>
         </div>
         {canEdit && <div className="flex gap-1"><button type="button" className="rounded p-1.5 text-slate-500 hover:text-[#c2410c]" aria-label="Edit service" onClick={onEdit}><Pencil size={15} /></button><button type="button" className="rounded p-1.5 text-slate-500 hover:text-red-400" aria-label="Delete service" onClick={() => window.confirm(`Delete "${service.name}" with its ${service.files.length} document(s) and ${service.notes.length} note(s)? This cannot be undone.`) && act(async () => { await api.deleteBillingService(service.id); onDeleted(); }, 'Service deleted')}><Trash2 size={15} /></button></div>}
       </div>
@@ -219,11 +222,10 @@ function ServiceCard({ service, subName, canEdit, onChanged, onEdit, onDeleted, 
         {[['PO number', service.po_number || '—'], ['PO date', day(service.po_date)], ['BOQ', service.boq_ref || '—'], ['Activated', day(service.activated_on)], [service.status === 'stopped' ? 'Stopped' : 'Monthly cost', service.status === 'stopped' ? day(service.stopped_on) : money(service.monthly_cost, service.currency)], ['Documents', service.files.length]].map(([k, v]) => <div key={k}><dt className="text-xs text-slate-500">{k}</dt><dd className="mt-0.5 break-words font-medium text-slate-200">{v}</dd></div>)}
       </dl>
       {service.description && <p className="mt-3 whitespace-pre-wrap text-sm text-slate-400">{service.description}</p>}
-      <div className="mt-5 grid items-start gap-4 md:grid-cols-[11rem_minmax(0,1fr)]">
-        <nav role="tablist" aria-orientation="vertical" aria-label="Service records" className="flex gap-1 overflow-x-auto rounded-xl border border-slate-800 bg-slate-900 p-1.5 md:block md:space-y-0.5">
-          <p className="hidden px-2.5 pb-1.5 pt-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:block">This PO</p>
+      <div className="mt-5">
+        <nav role="tablist" aria-label="Service records" className="-mx-5 mb-4 flex gap-1 overflow-x-auto border-b border-slate-800 px-5">
           {[['po', 'PO files', service.files.filter(f => f.kind !== 'boq').length, Paperclip], ['boq', 'BOQ', service.files.filter(f => f.kind === 'boq').length, FileSpreadsheet], ['quotes', 'Quotations', myQuotes.length, FileText], ['bills', 'Bills', myBills.length, Receipt], ['notes', 'Notes', service.notes.length, MessageSquare]].map(([k, label, n, Icon]) => (
-            <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`flex w-full shrink-0 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition ${tab === k ? 'bg-[#ffedd5] font-semibold text-[#9a3412]' : 'text-slate-300 hover:bg-slate-800'}`}><Icon size={14} className="shrink-0" /><span className="flex-1 truncate">{label}</span><span className={`rounded-full px-1.5 text-[11px] tabular-nums ${tab === k ? 'bg-white/60' : 'bg-slate-800 text-slate-400'}`}>{n}</span></button>
+            <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`-mb-px flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm transition ${tab === k ? 'border-[#ea580c] font-semibold text-[#9a3412]' : 'border-transparent text-slate-400 hover:text-slate-100'}`}><Icon size={14} className="shrink-0" />{label}<span className={`rounded-full px-1.5 text-[11px] tabular-nums ${tab === k ? 'bg-[#ffedd5]' : 'bg-slate-800 text-slate-400'}`}>{n}</span></button>
           ))}
         </nav>
         <div className="min-w-0">
@@ -295,10 +297,8 @@ export default function BillingServices({ customerId, customerName = '', canEdit
   const subscriptions = useMemo(() => (ledger?.workloads || []).filter(w => !w.archived), [ledger]);
   const subName = id => subscriptions.find(w => w.id === id)?.name || 'Unknown subscription';
   const [startFile, setStartFile] = useState(null);
-  const [picking, setPicking] = useState(false);
   const [poSource, setPoSource] = useState(false);
   useEffect(() => { api.getPoSource().then(d => setPoSource(!!d.configured)).catch(() => {}); }, []);
-  const poRef = useRef(null);
   const save = async (body, file) => {
     setBusy(true);
     let saved = null;
@@ -322,62 +322,40 @@ export default function BillingServices({ customerId, customerName = '', canEdit
   const shown = scoped.filter(s => !q || [s.name, s.po_number, s.boq_ref, s.description, ...s.notes.map(n => n.body), ...s.files.map(f => f.filename)].some(v => (v || '').toLowerCase().includes(q)));
   const activeCost = scoped.filter(s => s.status === 'active').reduce((t, s) => t + (Number(s.monthly_cost) || 0), 0);
   const missing = scoped.filter(x => !x.po_number || !x.files.some(f => f.kind === 'po')).length;
-  const rail = [['', 'All subscriptions', items.length], ...subscriptions.map(w => [w.id, w.name, items.filter(x => x.workload_id === w.id).length])];
+  // The PO shown on the right: the one clicked, else the newest in the list.
+  const selected = shown.find(x => x.id === open) || shown[0];
+  const addPo = () => { setStartFile(null); setEditing('new'); };
 
   return (
-    <div className="grid items-start gap-5 lg:grid-cols-[15rem_minmax(0,1fr)]">
-      <nav aria-label="Subscriptions" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900 p-1.5 shadow-sm lg:sticky lg:top-4">
-        <p className="px-2.5 pb-1.5 pt-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Subscriptions</p>
-        <ul className="flex gap-1 overflow-x-auto lg:block lg:space-y-0.5">
-          {rail.map(([id, name, n]) => (
-            <li key={id || 'all'} className="shrink-0"><button type="button" aria-current={sub === id ? 'true' : undefined} onClick={() => { setSub(id); setOpen(''); }}
-              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition ${sub === id ? 'bg-[#ffedd5] font-semibold text-[#9a3412]' : 'text-slate-300 hover:bg-slate-800'}`}>
-              <span className="truncate">{name}</span><span className={`rounded-full px-1.5 text-[11px] tabular-nums ${sub === id ? 'bg-white/60' : 'bg-slate-800 text-slate-400'}`}>{n}</span>
-            </button></li>
-          ))}
-        </ul>
-      </nav>
-
-      <div className="min-w-0 space-y-4">
-        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-800 bg-slate-800 sm:grid-cols-4">
-          {[['POs', new Set(scoped.map(x => x.po_number).filter(Boolean)).size], ['Services', scoped.length], ['Active monthly cost', money(activeCost)], ['Missing PO / proof', missing]].map(([k, v], i) => <div key={k} className="bg-slate-900 p-4"><p className="text-xs text-slate-500">{k}</p><p className={`mt-1 text-lg font-semibold tabular-nums ${i === 3 && v ? 'text-amber-500' : 'text-slate-100'}`}>{v}</p></div>)}
-        </div>
-
-        <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-sm">
-          <div className="flex flex-wrap items-center gap-3 border-b border-slate-800 px-4 py-3">
-            <h3 className="text-sm font-semibold text-slate-100">{sub ? subName(sub) : 'All POs & services'}</h3>
-            <label className="relative ml-auto w-full max-w-xs"><Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" /><input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search PO, BOQ, service, note, file…" aria-label="Search POs" className="h-8 w-full rounded-md border border-slate-700 bg-slate-950 pl-8 pr-2 text-xs text-slate-100 outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]" /></label>
-            {canEdit && <><input ref={poRef} type="file" accept={PO_ACCEPT} className="hidden" onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) { setStartFile(f); setEditing('new'); } }} />
-              <button type="button" className={ghost} onClick={() => { setStartFile(null); setEditing('new'); }}><Plus size={15} />New PO</button>
-              {poSource && <button type="button" className={ghost} onClick={() => setPicking(true)} title="Pick a PO from the company SharePoint library and fill the details automatically"><CloudDownload size={15} />From SharePoint</button>}
-              <button type="button" className={primary} onClick={() => poRef.current?.click()} title="Upload a PO file and fill the details automatically"><Upload size={15} />Upload PO</button></>}
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+        <p className="text-slate-400"><span className="font-semibold text-slate-100">{scoped.length}</span> PO{scoped.length === 1 ? '' : 's'} · active <span className="font-semibold tabular-nums text-slate-100">{money(activeCost)}</span> a month{missing > 0 && <> · <span className="font-medium text-amber-600">{missing} missing PO number or file</span></>}</p>
+        {canEdit && <button type="button" className={`${primary} ml-auto`} onClick={addPo} title="Add a PO: drop the PO file to fill the details, or type them"><Plus size={15} />Add PO</button>}
+      </div>
+      <div className="grid items-start gap-4 lg:grid-cols-[19rem_minmax(0,1fr)]">
+        <aside aria-label="POs" className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-sm lg:sticky lg:top-4">
+          <div className="space-y-2 border-b border-slate-800 p-2.5">
+            <label className="relative block"><Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" /><input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search PO, BOQ, file, note…" aria-label="Search POs" className="h-8 w-full rounded-md border border-slate-700 bg-slate-950 pl-8 pr-2 text-xs text-slate-100 outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]" /></label>
+            {subscriptions.length > 1 && <select aria-label="Subscription" value={sub} onChange={e => { setSub(e.target.value); setOpen(''); }} className="h-8 w-full rounded-md border border-slate-700 bg-slate-950 px-2 text-xs text-slate-200 outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]"><option value="">All subscriptions ({items.length})</option>{subscriptions.map(w => <option key={w.id} value={w.id}>{w.name} ({items.filter(x => x.workload_id === w.id).length})</option>)}</select>}
           </div>
-          {!scoped.length ? <p className="px-4 py-12 text-center text-sm text-slate-400"><CalendarCheck className="mx-auto mb-2 text-[#ea580c]" size={22} />No PO recorded {sub ? 'for this subscription ' : ''}yet.{canEdit ? ' Click "Upload PO" to read a PO file and fill the details, or "New PO" to type them.' : ''}</p>
-            : !shown.length ? <p className="px-4 py-10 text-center text-sm text-slate-400">No PO matches your search.</p> : (
-            <ul className="divide-y divide-slate-800">
-              {shown.map(x => {
-                const [label, cls] = STATUS[x.status] || STATUS.active;
-                const expanded = open === x.id;
-                const gaps = [!x.po_number && 'PO no.', !x.files.some(f => f.kind === 'po') && 'PO doc'].filter(Boolean);
-                return (
-                  <li key={x.id}>
-                    <button type="button" aria-expanded={expanded} onClick={() => setOpen(expanded ? '' : x.id)} className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 text-left transition hover:bg-slate-800/40 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_7rem_6rem_auto]">
-                      <span className="min-w-0"><span className="flex items-center gap-1.5"><span className="shrink-0 rounded-md bg-slate-800 px-1.5 text-[10px] font-semibold tabular-nums text-slate-400" title="PO number in order received">#{order[x.id]}</span><span className="truncate text-sm font-semibold text-slate-100">{x.name}</span></span><span className="block truncate text-xs text-slate-500">{x.po_number ? `PO ${x.po_number}` : 'No PO number'}{x.boq_ref ? ` · ${x.boq_ref}` : ''}{!sub ? ` · ${subName(x.workload_id)}` : ''}</span></span>
-                      <span className="hidden truncate text-xs text-slate-400 sm:block">{x.po_date ? `PO ${day(x.po_date)}` : ''}{x.activated_on ? `${x.po_date ? ' · ' : ''}live ${day(x.activated_on)}` : ''}</span>
-                      <span className="hidden text-right text-sm tabular-nums text-slate-200 sm:block">{money(x.monthly_cost, x.currency)}</span>
-                      <span className="hidden sm:block"><span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${cls}`}>{label}</span></span>
-                      <span className="flex flex-wrap items-center justify-end gap-2 text-xs text-slate-500">{gaps.length > 0 && <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-600">Missing {gaps.join(', ')}</span>}<span className="inline-flex items-center gap-0.5"><Paperclip size={12} />{x.files.length}</span><span className="inline-flex items-center gap-0.5"><MessageSquare size={12} />{x.notes.length}</span><ChevronDown size={16} className={`transition ${expanded ? 'rotate-180' : ''}`} /></span>
-                    </button>
-                    {expanded && <div className="border-t border-slate-800"><ServiceCard service={x} customerId={customerId} provider={provider} onDataChanged={reloadAll} quotes={quotes} entries={ledger.entries || []} documents={ledger.documents || []} subName={subName(x.workload_id)} canEdit={canEdit} customerName={customerName} poSource={poSource} onChanged={load} onEdit={() => setEditing(x)} onDeleted={() => { setItems(list => list.filter(i => i.id !== x.id)); setOpen(''); }} /></div>}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+          {!scoped.length ? <p className="px-4 py-10 text-center text-sm text-slate-400"><CalendarCheck className="mx-auto mb-2 text-[#ea580c]" size={22} />No PO yet.{canEdit && <><br /><button type="button" className="mt-2 font-semibold text-[#c2410c] hover:underline" onClick={addPo}>Add the first PO</button></>}</p>
+            : !shown.length ? <p className="px-4 py-8 text-center text-sm text-slate-400">No PO matches your search.</p>
+            : <ul className="max-h-[70vh] divide-y divide-slate-800 overflow-y-auto">{shown.map(x => {
+              const [label, cls] = STATUS[x.status] || STATUS.active;
+              const on = selected?.id === x.id;
+              const gaps = !x.po_number || !x.files.some(f => f.kind === 'po');
+              return <li key={x.id}><button type="button" aria-current={on ? 'true' : undefined} onClick={() => setOpen(x.id)} className={`block w-full border-l-2 px-3 py-2.5 text-left transition ${on ? 'border-[#ea580c] bg-[#fff7ed]' : 'border-transparent hover:bg-slate-800/40'}`}>
+                <span className="flex items-center gap-1.5"><span className="shrink-0 rounded bg-slate-800 px-1 text-[10px] font-semibold tabular-nums text-slate-400" title="PO number in order received">#{order[x.id]}</span><span className={`truncate text-sm ${on ? 'font-semibold text-[#9a3412]' : 'font-medium text-slate-100'}`}>{x.name}</span><span className={`ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${cls}`}>{label}</span></span>
+                <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500"><span className="truncate">{x.po_number ? `PO ${x.po_number}` : 'No PO number'}{x.po_date ? ` · ${day(x.po_date)}` : ''}</span>{gaps && <span className="ml-auto shrink-0 text-amber-600">missing</span>}</span>
+              </button></li>;
+            })}</ul>}
+        </aside>
+        <div className="min-w-0">
+          {selected ? <ServiceCard key={selected.id} service={selected} customerId={customerId} provider={provider} onDataChanged={reloadAll} quotes={quotes} entries={ledger.entries || []} documents={ledger.documents || []} subName={subName(selected.workload_id)} canEdit={canEdit} customerName={customerName} poSource={poSource} onChanged={load} onEdit={() => setEditing(selected)} onDeleted={() => { setItems(list => list.filter(i => i.id !== selected.id)); setOpen(''); }} />
+            : <div className="rounded-xl border border-dashed border-slate-700 p-10 text-center text-sm text-slate-400">Choose a PO on the left to see its files, BOQ, quotations, bills and notes.</div>}
         </div>
       </div>
-      {picking && <SharePointPicker customerName={customerName} onClose={() => setPicking(false)} onPick={f => { setPicking(false); setStartFile(f); setEditing('new'); }} />}
-      {editing && <ServiceForm key={editing === 'new' ? `new-${startFile?.name || ''}` : editing.id} busy={busy} customerId={customerId} startFile={editing === 'new' ? startFile : null} subscriptions={subscriptions} initial={editing === 'new' ? { ...EMPTY, workload_id: sub || subscriptions[0]?.id } : { ...EMPTY, ...Object.fromEntries(Object.entries(editing).map(([k, v]) => [k, v ?? ''])) }} onSave={save} onCancel={() => { setEditing(null); setStartFile(null); }} />}
+      {editing && <ServiceForm key={editing === 'new' ? `new-${startFile?.name || ''}` : editing.id} busy={busy} customerId={customerId} customerName={customerName} poSource={poSource} startFile={editing === 'new' ? startFile : null} subscriptions={subscriptions} initial={editing === 'new' ? { ...EMPTY, workload_id: sub || subscriptions[0]?.id } : { ...EMPTY, ...Object.fromEntries(Object.entries(editing).map(([k, v]) => [k, v ?? ''])) }} onSave={save} onCancel={() => { setEditing(null); setStartFile(null); }} />}
     </div>
   );
 }
