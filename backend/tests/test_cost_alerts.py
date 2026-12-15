@@ -120,3 +120,11 @@ def test_routes_are_per_workspace(client, two_customers, monkeypatch):
     assert client.put('/api/v1/cost-alerts/subscriptions/t1/s1', json={'enabled': False}).status_code == 404
     client.act_as(identity(two_customers['bob'], BOB_OID, BOB_TENANT))
     assert client.get('/api/v1/cost-alerts').json()['settings']['recipients'] == []
+
+
+async def test_monthly_refresh_runs_once_a_day(isolated_db, two_customers):
+    owner = two_customers['alice']['id']
+    assert await cost_alerts._monthly_due(isolated_db, owner, 't1')
+    await isolated_db.execute("INSERT INTO billing_estate_sync(owner_id,tenant_id,tenant_name,synced_at) VALUES(?,?,?,?)",
+                              (owner, 't1', 'A', cost_alerts.now_iso()))
+    assert not await cost_alerts._monthly_due(isolated_db, owner, 't1')

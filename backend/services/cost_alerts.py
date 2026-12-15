@@ -20,6 +20,9 @@ Mail goes through the workspace's ACS sender (workspace_config.mail_sender) to
 the recipients saved in the alert setup. Only amounts read from Azure are
 stored; nothing here writes to billing.
 
+Each run also refreshes the stored monthly cost per subscription
+(billing_estate_costs: All tenants, and "Azure billed" on each bill) once a day.
+
 The background loop reads tenants that can be reached without a person signed
 in (service principals, unexpired session tokens, cost-reader tenants). The
 signed-in tenant is read when someone presses Refresh (with their own sign-in).
@@ -251,6 +254,14 @@ async def sync_owner(db, owner, user, include_signed_in=False):
             summary['errors'].append(f'{name}: {friendly_error(err)}')
             continue
         summary['tenants'] += 1
+        if include_signed_in or await _monthly_due(db, owner, t.tenant_id):
+            # The monthly figures (All tenants, Azure billed on each bill) are
+            # kept fresh at the same time, once a day.
+            from routers.estate import refresh_tenant
+            try:
+                await asyncio.wait_for(refresh_tenant(db, owner, user, t), timeout=600)
+            except Exception as err:  # noqa: BLE001
+                summary['errors'].append(f'{name} (monthly): {friendly_error(err)}')
         for s in subs:
             sid = s.get('subscriptionId')
             sname = s.get('displayName') or sid
@@ -263,6 +274,23 @@ async def sync_owner(db, owner, user, include_signed_in=False):
                 summary['errors'].append(f'{name} / {sname}: {friendly_error(err)}')
     summary['alerts'] = await check_owner(db, owner)
     return summary
+
+
+MONTHLY_EVERY_HOURS = 20
+
+
+async def _monthly_due(db, owner, tenant_id):
+    async with db.execute('SELECT synced_at FROM billing_estate_sync WHERE owner_id=? AND tenant_id=?', (owner, tenant_id)) as cursor:
+        row = await cursor.fetchone()
+    if not row or not row['synced_at']:
+        return True
+    try:
+        last = datetime.fromisoformat(row['synced_at'])
+    except ValueError:
+        return True
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - last > timedelta(hours=MONTHLY_EVERY_HOURS)
 
 
 # ── Checking and mailing ───────────────────────────────────────────────────

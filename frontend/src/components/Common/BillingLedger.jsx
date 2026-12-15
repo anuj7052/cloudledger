@@ -223,8 +223,52 @@ function ProofDialog({ row, documents, canEdit, onSave, onClose }) {
   </Modal>;
 }
 
+/** Stored Azure cost for a bill's subscription and month (one figure per subscription-month). */
+function azureFor(azure, row) {
+  return azure.items?.[`${row.workload_id}:${row.period}`] || null;
+}
+
+/** INR Azure cost of a set of rows, each subscription-month counted once. */
+function azureTotal(azure, rows) {
+  return azureCompare(azure, rows).azure;
+}
+
+/** Azure cost and what was billed for the same subscription-months (INR only). */
+function azureCompare(azure, rows) {
+  const seen = new Set();
+  let total = 0;
+  let billed = 0;
+  let any = false;
+  for (const r of rows) {
+    if (r.kind !== 'entry' || r.archived) continue;
+    const key = `${r.raw.workload_id}:${r.period}`;
+    const inr = azure.items?.[key]?.amounts.find(a => a.currency === 'INR' || !a.currency);
+    if (!inr) continue;
+    if (r.currency === 'INR' && r.billed != null) billed += r.billed;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    total += inr.amount;
+    any = true;
+  }
+  return { azure: any ? total : null, billed };
+}
+
+function AzureCell({ hit, billed, currency }) {
+  if (!hit) return <td className="whitespace-nowrap px-3 py-2 text-right text-slate-600" title="No Azure cost stored for this subscription and month. Map the Azure subscription in Settings → Azure mapping.">—</td>;
+  const same = hit.amounts.find(a => (a.currency || currency) === currency) || hit.amounts[0];
+  const diff = billed != null && same && same.amount > 0 && (same.currency || currency) === currency ? ((Number(billed) - same.amount) / same.amount) * 100 : null;
+  const tip = `Azure: ${hit.subscriptions.join(', ')}${hit.synced_at ? ` · read ${new Date(hit.synced_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}` : ''}`;
+  return (
+    <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-sky-700" title={tip}>
+      {hit.amounts.map(a => <span key={a.currency} className="block">{billingMoney(a.amount, a.currency || currency)}</span>)}
+      {diff != null && Math.abs(diff) >= 0.5 && <span className={`block text-[11px] ${diff >= 0 ? 'text-emerald-600' : 'text-rose-500'}`}>billed {diff >= 0 ? '+' : ''}{diff.toFixed(1)}%</span>}
+    </td>
+  );
+}
+
 export default function BillingLedger({ customerId, canEdit, initialReview = false, initialMonth = '', onOpenTrail }) {
   const [trail, setTrail] = useState([]);
+  const [azure, setAzure] = useState({ items: {}, linked: 0 });
   const [data, setData] = useState(null);
   const [revision, setRevision] = useState(0);
   const [editing, setEditing] = useState(null);
@@ -254,6 +298,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
     api.listBillingExtraCharges(customerId).then(d => { if (live) setExtras(d.items || []); }).catch(() => {});
     api.listBillingCreditNotes(customerId).then(d => { if (live) setCredits(d.items || []); }).catch(() => {});
     api.getApprovalTrail(customerId).then(d => { if (live) setTrail(d.steps || []); }).catch(() => {});
+    api.getAzureBilled(customerId).then(d => { if (live) setAzure(d); }).catch(() => {});
     api.getBillingLedger(customerId).then(result => { if (live) setData(result); }).catch(err => { if (live) setError(errorMessage(err)); });
     return () => { live = false; };
   }, [customerId, revision]);
@@ -347,7 +392,12 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
       {chips.length > 0 && <div className="-mt-3 flex flex-wrap gap-1.5">{chips.map(([label, clear]) => <span key={label} className="inline-flex items-center gap-1 rounded-full bg-slate-800 py-0.5 pl-2.5 pr-1 text-[11px] text-slate-300">{label}<button type="button" aria-label={`Remove filter ${label}`} onClick={clear} className="rounded-full p-0.5 hover:bg-slate-700"><X className="h-3 w-3" /></button></span>)}</div>}
 
       {/* KPIs for whatever is filtered */}
-      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-800 bg-slate-800 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-800 bg-slate-800 lg:grid-cols-5">
+        {(() => {
+          const { azure: a, billed: b } = azureCompare(azure, shown);
+          const hint = !azure.linked ? 'Map Azure subscriptions in Settings' : a == null ? 'Not read yet for these months' : b > 0 && a > 0 ? `billed ${b >= a ? '+' : ''}${(((b - a) / a) * 100).toFixed(1)}% vs Azure (same subscriptions)` : 'What Azure charged';
+          return <Kpi label="Azure billed" value={a == null ? '—' : billingMoney(a, 'INR')} hint={hint} tone="text-sky-700" />;
+        })()}
         <Kpi label="Billed" value={billingMoney(totals.billed, 'INR')} hint={`${totals.bills} bill${totals.bills === 1 ? '' : 's'} · ${scopeTitle}`} />
         <Kpi label="Net cost" value={billingMoney(totals.cost - totals.credit, 'INR')} hint={totals.missingCost ? `${totals.missingCost} bill${totals.missingCost === 1 ? '' : 's'} without cost` : totals.credit ? `after ${short(totals.credit)} credit notes` : 'Distributor cost'} tone={totals.missingCost ? 'text-amber-500' : undefined} />
         <Kpi label="Profit" value={billingMoney(totals.profit, 'INR')} tone={totals.profit >= 0 ? 'text-emerald-500' : 'text-rose-500'} hint={totals.billed > 0 ? `${((totals.profit / totals.billed) * 100).toFixed(1)}% margin` : '—'} />
@@ -400,13 +450,14 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
         </div>
         {!shown.length ? <p className="px-4 py-10 text-center text-sm text-slate-400">{reviewOnly ? 'Nothing to check.' : 'No records match these filters.'}{chips.length > 0 && <> <button type="button" onClick={clearAll} className="font-semibold text-[#c2410c] hover:underline">Clear filters</button></>}</p> : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[50rem] text-sm">
-              <thead className="bg-slate-950/40 text-left text-[11px] font-medium uppercase tracking-wide text-slate-500"><tr>{['Subscription / item', 'Invoice', 'Billed', 'Cost', 'Profit', 'Received', 'Status', 'Remark', ''].map(h => <th key={h} className={`px-3 py-2 font-medium ${['Billed', 'Cost', 'Profit', 'Received'].includes(h) ? 'text-right' : ''}`}>{h}</th>)}</tr></thead>
+            <table className="w-full min-w-[56rem] text-sm">
+              <thead className="bg-slate-950/40 text-left text-[11px] font-medium uppercase tracking-wide text-slate-500"><tr>{['Subscription / item', 'Invoice', 'Azure billed', 'Billed', 'Cost', 'Profit', 'Received', 'Status', 'Remark', ''].map(h => <th key={h} title={h === 'Azure billed' ? 'What Azure itself charged this subscription that month (stored, refreshed daily)' : undefined} className={`px-3 py-2 font-medium ${['Azure billed', 'Billed', 'Cost', 'Profit', 'Received'].includes(h) ? 'text-right' : ''}`}>{h}</th>)}</tr></thead>
               {groups.map(g => (
                 <tbody key={g.period}>
                   {(!month || groups.length > 1) && <tr className="border-y border-slate-800 bg-slate-950/50">
                     <td className="px-3 py-2"><button type="button" onClick={() => pickMonth(g.period)} className="text-xs font-semibold text-slate-100 hover:text-[#c2410c]">{billingMonth(g.period)}</button><span className="ml-2 text-[11px] text-slate-500">{g.rows.length} record{g.rows.length === 1 ? '' : 's'}</span></td>
                     <td />
+                    <td className="px-3 py-2 text-right text-xs font-semibold tabular-nums text-sky-700">{(() => { const a = azureTotal(azure, g.rows); return a == null ? '' : billingMoney(a, 'INR'); })()}</td>
                     <td className="px-3 py-2 text-right text-xs font-semibold tabular-nums text-slate-200">{billingMoney(g.t.billed, 'INR')}</td>
                     <td className="px-3 py-2 text-right text-xs font-semibold tabular-nums text-slate-200">{billingMoney(g.t.cost - g.t.credit, 'INR')}</td>
                     <td className={`px-3 py-2 text-right text-xs font-semibold tabular-nums ${g.t.profit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{billingMoney(g.t.profit, 'INR')}</td>
@@ -418,6 +469,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
                       return <tr key={`x-${x.id}`} className="cursor-pointer border-b border-slate-800/60 hover:bg-slate-800/40" onClick={() => setInvoiceFor(x.id)} title="Open invoice & payments">
                         <td className="max-w-[16rem] px-3 py-2"><p className="truncate"><span className="mr-1.5 rounded-full bg-[#ffedd5] px-2 py-0.5 text-[10px] font-semibold text-[#9a3412]">Extra · {x.charge_type}</span><span className="text-slate-300">{x.description}</span></p>{x.distributor && <p className="truncate text-[11px] text-slate-500">{x.distributor}</p>}</td>
                         <td className="px-3 py-2 text-slate-400">{x.invoice_number || '—'}</td>
+                        <td className="px-3 py-2 text-right text-slate-600">—</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(x.amount, x.currency)}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{x.distributor_amount != null ? billingMoney(x.distributor_amount, x.currency) : '—'}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums text-emerald-500">{billingMoney(Number(x.amount) - Number(x.distributor_amount || 0), x.currency)}</td>
@@ -431,6 +483,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
                         <td className="max-w-[16rem] px-3 py-2"><p className="truncate"><span className="mr-1.5 rounded-full bg-violet-600 px-2 py-0.5 text-[10px] font-semibold text-white">CN</span><span className="text-slate-300">{c.reason}{c.workload_id ? ` · ${subNameOf(c.workload_id)}` : ''}</span></p>{c.distributor && <p className="truncate text-[11px] text-slate-500">{c.distributor}</p>}</td>
                         <td className="px-3 py-2 text-slate-400">{c.cn_number || '—'}</td>
                         <td className="px-3 py-2 text-right text-slate-600">—</td>
+                        <td className="px-3 py-2 text-right text-slate-600">—</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-violet-500">− {billingMoney(c.amount, c.currency)}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums text-emerald-500">+ {billingMoney(c.amount, c.currency)}</td>
                         <td className="px-3 py-2 text-right text-slate-600">—</td><td className="px-3 py-2"><span className="rounded-full bg-violet-500/10 px-2 py-0.5 text-[11px] font-medium text-violet-500">Credit</span></td><td /><td />
@@ -439,7 +492,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
                     if (r.kind === 'tenant') {
                       const t = r.raw;
                       return <tr key={r.id} className="border-b border-slate-800/60 bg-sky-500/5">
-                        <td className="px-3 py-2" colSpan={2}><p className="font-medium text-slate-100">Whole tenant · distributor</p><p className="text-[11px] text-slate-500">No bill this month to share it with — counted in the month’s cost</p></td>
+                        <td className="px-3 py-2" colSpan={3}><p className="font-medium text-slate-100">Whole tenant · distributor</p><p className="text-[11px] text-slate-500">No bill this month to share it with — counted in the month’s cost</p></td>
                         <td className="px-3 py-2 text-right text-slate-600">—</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(t.unallocated, t.currency)}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums text-rose-500">{billingMoney(-Number(t.unallocated), t.currency)}</td>
@@ -455,6 +508,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
                       <tr key={row.id} onClick={() => setDetail(row)} className={`cursor-pointer border-b border-slate-800/60 hover:bg-slate-800/40 ${r.archived ? 'opacity-50' : ''}`}>
                         <td className="max-w-[16rem] px-3 py-2"><p className="truncate font-medium text-slate-100">{row.workload}{many > 1 && <span className="ml-1.5 rounded bg-slate-800 px-1.5 text-[10px] font-medium text-slate-400">{many} bills</span>}</p><p className="truncate text-[11px] text-slate-500">{row.billing_type || 'Azure usage'}{row.distributor ? ` · ${row.distributor}` : ''}</p></td>
                         <td className="whitespace-nowrap px-3 py-2 text-slate-400">{row.invoice_number || '—'}</td>
+                        <AzureCell hit={azureFor(azure, row)} billed={row.customer_amount} currency={row.currency} />
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(row.customer_amount, row.currency)}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-100" title={row.shared_cost ? 'Includes a share of the whole-tenant distributor cost' : undefined}>{billingMoney(cost, row.currency)}{row.shared_cost && <span className="block text-[11px] text-sky-600">{row.cost_scope === 'tenant' || Number(row.shared_cost) === Number(cost) ? 'share of tenant cost' : `incl. ${billingMoney(row.shared_cost, row.currency)} tenant share`}</span>}</td>
                         <td className={`whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums ${p == null ? 'text-slate-500' : p >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{p == null ? '—' : billingMoney(p, row.currency)}</td>
@@ -467,7 +521,7 @@ export default function BillingLedger({ customerId, canEdit, initialReview = fal
                   })}
                 </tbody>
               ))}
-              {groups.length > 1 && <tfoot><tr className="border-t-2 border-slate-700 bg-slate-950/60 text-xs font-semibold"><td className="px-3 py-2 text-slate-100">Total · {scopeTitle}</td><td /><td className="px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(totals.billed, 'INR')}</td><td className="px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(totals.cost - totals.credit, 'INR')}</td><td className={`px-3 py-2 text-right tabular-nums ${totals.profit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{billingMoney(totals.profit, 'INR')}</td><td className="px-3 py-2 text-right tabular-nums text-slate-300">{billingMoney(totals.received, 'INR')}</td><td colSpan={3} /></tr></tfoot>}
+              {groups.length > 1 && <tfoot><tr className="border-t-2 border-slate-700 bg-slate-950/60 text-xs font-semibold"><td className="px-3 py-2 text-slate-100">Total · {scopeTitle}</td><td /><td className="px-3 py-2 text-right tabular-nums text-sky-700">{(() => { const a = azureTotal(azure, shown); return a == null ? '' : billingMoney(a, 'INR'); })()}</td><td className="px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(totals.billed, 'INR')}</td><td className="px-3 py-2 text-right tabular-nums text-slate-100">{billingMoney(totals.cost - totals.credit, 'INR')}</td><td className={`px-3 py-2 text-right tabular-nums ${totals.profit >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{billingMoney(totals.profit, 'INR')}</td><td className="px-3 py-2 text-right tabular-nums text-slate-300">{billingMoney(totals.received, 'INR')}</td><td colSpan={3} /></tr></tfoot>}
             </table>
           </div>
         )}

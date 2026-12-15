@@ -101,6 +101,38 @@ async def profile_ledger(customer_id: str, user=Depends(get_current_user), db=De
     return await ledger.customer_ledger(db, user['account_id'], customer_id)
 
 
+@router.get('/customers/{customer_id}/azure-billed')
+async def azure_billed(customer_id: str, user=Depends(get_current_user), db=Depends(get_db)):
+    """What Azure itself charged each of this customer's subscriptions, per month.
+
+    Read from the stored monthly Azure cost (All tenants / cost alerts keep it
+    fresh in the background), through the Azure mapping of subscriptions to the
+    customer's subscriptions. No Azure call here, so it opens instantly. Only
+    amounts read from Azure: nothing in billing is changed.
+    """
+    owner = user['account_id']
+    await ledger.get_entity(db, owner, 'customer', customer_id)
+    sql = ('SELECT l.workload_id, c.period, c.currency, c.subscription_id, c.subscription_name, SUM(c.amount) AS amount, '
+           'MAX(c.synced_at) AS synced_at FROM billing_azure_links l JOIN billing_estate_costs c ON c.owner_id=l.owner_id '
+           'AND c.tenant_id=l.tenant_id AND c.subscription_id=l.subscription_id WHERE l.owner_id=? AND l.customer_id=? '
+           "AND l.workload_id<>'' GROUP BY l.workload_id, c.period, c.currency, c.subscription_id, c.subscription_name")
+    items = {}
+    async with db.execute(sql, (owner, customer_id)) as cursor:
+        for r in await cursor.fetchall():
+            item = items.setdefault(f"{r['workload_id']}:{r['period']}", {'amounts': {}, 'subscriptions': [], 'synced_at': ''})
+            currency = r['currency'] or ''
+            item['amounts'][currency] = round(item['amounts'].get(currency, 0) + float(r['amount'] or 0), 2)
+            if r['subscription_name'] not in item['subscriptions']:
+                item['subscriptions'].append(r['subscription_name'] or r['subscription_id'])
+            item['synced_at'] = max(item['synced_at'], r['synced_at'] or '')
+    for item in items.values():
+        item['amounts'] = [{'currency': c, 'amount': a} for c, a in item['amounts'].items()]
+    async with db.execute("SELECT COUNT(*) FROM billing_azure_links WHERE owner_id=? AND customer_id=? AND workload_id<>''",
+                          (owner, customer_id)) as cursor:
+        linked = (await cursor.fetchone())[0]
+    return {'items': items, 'linked': linked}
+
+
 @router.post('/customers/{customer_id}/workloads', status_code=201)
 async def create_workload(customer_id: str, body: WorkloadInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
     owner = user['account_id']
