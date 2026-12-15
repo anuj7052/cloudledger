@@ -795,6 +795,8 @@ async def init_db():
         await db.execute(_SCHEMAS["service_principals"])
         await db.execute(_SCHEMAS["session_tokens"])
         await db.execute(_SCHEMAS["cost_reader_tenants"])
+        from services import cost_alerts as _cost_alerts
+        await _cost_alerts.ensure(db)
         await _add_missing_columns(
             db,
             "user_integrations",

@@ -135,6 +135,8 @@ class Settings(BaseSettings):
     # Customer tenants that approved the cost-reader app, listed for Foetron's
     # workspace without anyone having to add them: "tenant-id=Name;tenant-id=Name".
     COST_READER_TENANTS: str = ""
+    # How often daily cost per resource is read for every tenant (cost alerts).
+    COST_SYNC_HOURS: int = 6
 
     @property
     def cors_origins_list(self) -> List[str]:

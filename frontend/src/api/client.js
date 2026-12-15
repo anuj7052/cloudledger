@@ -1366,6 +1366,12 @@ export const fetchResizeOptions = (body) =>
 
 // Services activated inside a billing subscription, with PO/BOQ, proof files and notes.
 export const getEstateCosts = () => api.get('/estate/costs').then(r => r.data);
+export const getCostAlerts = () => api.get('/cost-alerts').then(r => r.data);
+export const saveCostAlertSettings = (body) => api.put('/cost-alerts/settings', body).then(r => r.data);
+export const saveCostAlertSubscription = (tenantId, subscriptionId, body) =>
+  api.put(`/cost-alerts/subscriptions/${encodeURIComponent(tenantId)}/${encodeURIComponent(subscriptionId)}`, body).then(r => r.data);
+export const refreshCostAlerts = () => api.post('/cost-alerts/refresh').then(r => r.data);
+export const sendCostAlertTest = () => api.post('/cost-alerts/test-mail').then(r => r.data);
 export const refreshEstateCosts = () => api.post('/estate/refresh', null, { timeout: 900000 }).then(r => r.data);
 export const listQuotes = customer => api.get(`/billing/customers/${encodeURIComponent(customer)}/quotes`).then(r => r.data);
 export const createQuote = (customer, body) => api.post(`/billing/customers/${encodeURIComponent(customer)}/quotes`, body).then(r => r.data);

@@ -1,5 +1,5 @@
 import {
-  Activity, AlertTriangle, Boxes, ClipboardList, Cpu, FileCode, Gauge,
+  Activity, AlertTriangle, BellRing, Boxes, ClipboardList, Cpu, FileCode, Gauge,
   GitCompareArrows, KeyRound, LayoutDashboard, Lightbulb, Network,
   LifeBuoy, Plug, Scale,
   ReceiptText, Search, Server, Settings, Shield, ShieldAlert, Trash2,
@@ -38,6 +38,10 @@ export const SECTIONS = [
       {
         to: '/all-tenants', label: 'All tenants', icon: Boxes,
         blurb: 'Every connected tenant and subscription together, month by month, from stored data so it opens instantly.',
+      },
+      {
+        to: '/cost-alerts', label: 'Cost alerts', icon: BellRing,
+        blurb: 'Daily cost per resource for every tenant and subscription, with a mail when a day goes above its usual level.',
       },
       {
         to: '/boq', label: 'BOQ vs Actual', icon: ClipboardList,

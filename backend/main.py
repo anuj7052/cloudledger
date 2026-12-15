@@ -44,7 +44,7 @@ from routers import (
     admin, tenants, subscriptions, costs, services, upload, bandwidth, boq,
     guide, integrations, orphaned, scans, changes, activity, prices, security,
     compute, anomalies, team, provision, actions, network,
-    timeline, billing, billing_ledger, billing_services, billing_links, billing_combined, billing_reminders, billing_credits, cost_notes, billing_mail_import, billing_crm, billing_workspace, billing_timeline, billing_quotes, estate, billing_actions,
+    timeline, billing, billing_ledger, billing_services, billing_links, billing_combined, billing_reminders, billing_credits, cost_notes, billing_mail_import, billing_crm, billing_workspace, billing_timeline, billing_quotes, estate, billing_actions, cost_alerts,
 )
 
 log = logging.getLogger("app")
@@ -64,6 +64,7 @@ API_ROUTERS = [
     billing_actions.router,
     billing_quotes.router,
     estate.router,
+    cost_alerts.router,
     cost_notes.router,
     tenants.router,
     subscriptions.router,
@@ -165,6 +166,8 @@ async def lifespan(app: FastAPI):
     crm_task = asyncio.create_task(billing_crm.run_forever(settings.DB_PATH))
     from services import billing_blob as _billing_blob
     move_task = asyncio.create_task(_billing_blob.run_forever_move())
+    from services import cost_alerts as _cost_alerts
+    cost_task = asyncio.create_task(_cost_alerts.run_forever(settings.DB_PATH))
     try:
         yield
     finally:
@@ -172,6 +175,7 @@ async def lifespan(app: FastAPI):
         mail_task.cancel()
         crm_task.cancel()
         move_task.cancel()
+        cost_task.cancel()
 
 
 app = FastAPI(

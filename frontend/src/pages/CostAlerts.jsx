@@ -1,0 +1,378 @@
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { BellRing, ChevronDown, ChevronRight, Mail, Plus, RefreshCw, Search, Send, X } from 'lucide-react';
+import toast from 'react-hot-toast';
+import {
+  getCostAlerts, refreshCostAlerts, saveCostAlertSettings, saveCostAlertSubscription, sendCostAlertTest,
+} from '../api/client';
+import { useAppStore } from '../store/useAppStore';
+
+const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+function money(amount, currency) {
+  if (amount == null) return '—';
+  const n = Number(amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return currency === 'INR' ? `₹${n}` : `${currency ? `${currency} ` : ''}${n}`;
+}
+
+function when(iso) {
+  if (!iso) return 'never';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+/** A tiny bar chart of the last 14 days, with the limit as a line. */
+function Spark({ recent, limit }) {
+  if (!recent?.length) return <span className="text-xs text-slate-500">no data yet</span>;
+  const top = Math.max(limit || 0, ...recent.map(r => r.amount)) || 1;
+  return (
+    <div className="relative flex h-8 w-36 items-end gap-[2px]" title="Last 14 days">
+      {recent.map(r => (
+        <div key={r.day} title={`${r.day}: ${r.amount.toLocaleString('en-IN')}`}
+          className={`flex-1 rounded-sm ${limit && r.amount > limit ? 'bg-[#ea580c]' : 'bg-slate-600'}`}
+          style={{ height: `${Math.max(4, (r.amount / top) * 100)}%` }} />
+      ))}
+      {limit ? <div className="pointer-events-none absolute inset-x-0 border-t border-dashed border-red-500" style={{ bottom: `${(limit / top) * 100}%` }} /> : null}
+    </div>
+  );
+}
+
+export default function CostAlerts() {
+  const me = useAppStore(s => s.me);
+  const canEdit = me?.can_administer !== false;
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [form, setForm] = useState(null);
+  const [newMail, setNewMail] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [query, setQuery] = useState('');
+  const [open, setOpen] = useState({});
+  const [limits, setLimits] = useState({});
+
+  const load = useCallback(async () => {
+    try {
+      const d = await getCostAlerts();
+      setData(d);
+      setForm(f => f || d.settings);
+      setError('');
+      return d;
+    } catch (err) {
+      setError(err.response?.data?.detail || err.message);
+      return null;
+    }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  // While a refresh runs in the background, look again every 10 seconds.
+  useEffect(() => {
+    if (!data?.running) return undefined;
+    const t = setTimeout(load, 10000);
+    return () => clearTimeout(t);
+  }, [data, load]);
+
+  const save = async (patch) => {
+    const next = { ...form, ...patch };
+    setForm(next);
+    setSaving(true);
+    try {
+      const saved = await saveCostAlertSettings(next);
+      setForm(saved);
+      toast.success('Alert setup saved');
+      load();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const addMail = () => {
+    const v = newMail.trim().toLowerCase();
+    if (!EMAIL.test(v)) { toast.error('Enter a valid mail address'); return; }
+    if (form.recipients.includes(v)) { setNewMail(''); return; }
+    setNewMail('');
+    save({ recipients: [...form.recipients, v] });
+  };
+
+  const refresh = async () => {
+    try {
+      await refreshCostAlerts();
+      toast.success('Reading every tenant from Azure. This page updates when it is done.');
+      setData(d => ({ ...d, running: true }));
+    } catch (err) {
+      toast.error(err.response?.data?.detail || err.message);
+    }
+  };
+
+  const test = async () => {
+    try {
+      await sendCostAlertTest();
+      toast.success(`Test mail sent to ${form.recipients.join(', ')}`);
+    } catch (err) {
+      toast.error(err.response?.data?.detail || err.message);
+    }
+  };
+
+  const setSub = async (s, patch) => {
+    try {
+      await saveCostAlertSubscription(s.tenant_id, s.subscription_id, {
+        enabled: patch.enabled ?? s.enabled,
+        fixed_limit: 'fixed_limit' in patch ? patch.fixed_limit : s.fixed_limit,
+      });
+      load();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || err.message);
+    }
+  };
+
+  const groups = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const out = {};
+    for (const s of data?.subscriptions || []) {
+      if (q && !`${s.tenant_name} ${s.subscription_name} ${s.subscription_id}`.toLowerCase().includes(q)) continue;
+      (out[s.tenant_id] ||= { name: s.tenant_name, subs: [] }).subs.push(s);
+    }
+    return Object.entries(out);
+  }, [data, query]);
+
+  if (error && !data) {
+    return <div className="mx-auto max-w-5xl p-6"><p className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</p></div>;
+  }
+  if (!data || !form) return <div className="p-6 text-sm text-slate-500">Loading…</div>;
+
+  const subs = data.subscriptions;
+  const over = subs.filter(s => s.rule && s.latest_amount > s.rule.limit).length;
+  const failed = subs.filter(s => s.error).length;
+  const lastSync = subs.reduce((m, s) => (s.synced_at > m ? s.synced_at : m), '');
+
+  return (
+    <div className="mx-auto max-w-screen-xl space-y-5 p-4 sm:p-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="flex items-center gap-2 text-2xl font-bold text-white"><BellRing className="h-6 w-6 text-[#ea580c]" /> Cost alerts</h1>
+          <p className="mt-1 text-sm text-slate-400">
+            Daily cost of every resource, for every tenant and subscription, read from Azure every {data.sync_hours} hours and stored.
+            A mail goes out when a day costs more than its usual level.
+          </p>
+        </div>
+        {canEdit && (
+          <button onClick={refresh} disabled={data.running}
+            className="inline-flex items-center gap-2 rounded-xl bg-[#ea580c] px-3 py-2 text-sm font-semibold text-[#fff] hover:bg-[#c2410c] disabled:opacity-60">
+            <RefreshCw className={`h-4 w-4 ${data.running ? 'animate-spin' : ''}`} />
+            {data.running ? 'Reading Azure…' : 'Refresh now'}
+          </button>
+        )}
+      </div>
+
+      <p className="text-xs text-slate-500">
+        {subs.length} subscriptions stored · last read {when(lastSync)}
+        {over ? <> · <span className="font-semibold text-[#c2410c]">{over} over the limit yesterday</span></> : null}
+        {failed ? <> · <span className="text-red-500">{failed} could not be read</span></> : null}
+      </p>
+
+      {/* Setup */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-white">Alert setup</h2>
+          <label className="inline-flex items-center gap-2 text-sm text-slate-300">
+            <input type="checkbox" checked={!!form.enabled} disabled={!canEdit || saving} onChange={e => save({ enabled: e.target.checked })} />
+            Alerts on
+          </label>
+        </div>
+
+        <div className="grid gap-5 lg:grid-cols-2">
+          <div>
+            <p className="mb-2 text-xs font-medium text-slate-400">Send alerts to</p>
+            <div className="flex flex-wrap gap-2">
+              {form.recipients.map(r => (
+                <span key={r} className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2.5 py-1 text-xs text-slate-200">
+                  <Mail className="h-3 w-3" /> {r}
+                  {canEdit && (
+                    <button aria-label={`Remove ${r}`} onClick={() => save({ recipients: form.recipients.filter(x => x !== r) })} className="text-slate-500 hover:text-red-500">
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </span>
+              ))}
+              {!form.recipients.length && <span className="text-xs text-slate-500">No one yet. Add at least one mail address.</span>}
+            </div>
+            {canEdit && (
+              <div className="mt-3 flex gap-2">
+                <input value={newMail} onChange={e => setNewMail(e.target.value)} onKeyDown={e => e.key === 'Enter' && addMail()}
+                  placeholder="name@company.com" type="email"
+                  className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white placeholder-slate-600 focus:border-[#ea580c] focus:outline-none" />
+                <button onClick={addMail} disabled={saving} className="inline-flex items-center gap-1 rounded-xl border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:text-white">
+                  <Plus className="h-4 w-4" /> Add
+                </button>
+                <button onClick={test} disabled={!form.recipients.length || !data.mail_ready} className="inline-flex items-center gap-1 rounded-xl border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:text-white disabled:opacity-50">
+                  <Send className="h-4 w-4" /> Test mail
+                </button>
+              </div>
+            )}
+            {!data.mail_ready && (
+              <p className="mt-2 text-xs text-red-500">No ACS mail sender is connected for this workspace. Connect one in Azure Billing → Settings.</p>
+            )}
+          </div>
+
+          <div>
+            <p className="mb-2 text-xs font-medium text-slate-400">When to alert</p>
+            <div className="space-y-2 rounded-xl bg-slate-800 p-3 text-sm text-slate-300">
+              <p>
+                Alert when a day costs more than the <b>higher</b> of:
+              </p>
+              <p className="flex flex-wrap items-center gap-1.5">
+                the average day over the last
+                <NumberBox key={`b${form.baseline_days}`} value={form.baseline_days} min={14} max={90} disabled={!canEdit} onSave={v => save({ baseline_days: v })} /> days
+                +<NumberBox key={`a${form.avg_pct}`} value={form.avg_pct} min={0} max={1000} disabled={!canEdit} onSave={v => save({ avg_pct: v })} />%
+              </p>
+              <p className="flex flex-wrap items-center gap-1.5">
+                the highest day in the last
+                <NumberBox key={`s${form.spike_days}`} value={form.spike_days} min={7} max={90} disabled={!canEdit} onSave={v => save({ spike_days: v })} /> days
+                +<NumberBox key={`p${form.spike_pct}`} value={form.spike_pct} min={0} max={1000} disabled={!canEdit} onSave={v => save({ spike_pct: v })} />%
+              </p>
+              <p className="text-xs text-slate-500">
+                Example: usual day ₹1,000 → limit ₹1,250. If one day last month was ₹2,000, the limit becomes ₹2,200.
+                Each subscription gets its own limit; you can also set a fixed one below. One mail per subscription per day.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Every tenant and subscription */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-white">Every tenant and subscription</h2>
+          <div className="relative">
+            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-500" />
+            <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search"
+              className="rounded-xl border border-slate-700 bg-slate-800 py-2 pl-8 pr-3 text-sm text-white placeholder-slate-600 focus:border-[#ea580c] focus:outline-none" />
+          </div>
+        </div>
+        {!subs.length && (
+          <p className="py-6 text-center text-sm text-slate-500">
+            Nothing stored yet. Press <b>Refresh now</b> to read every connected tenant. The first read takes a few minutes.
+          </p>
+        )}
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            {groups.length > 0 && (
+              <thead>
+                <tr className="border-b border-slate-800 text-left text-xs text-slate-500">
+                  <th className="py-2 pr-2">Alert</th>
+                  <th className="py-2 pr-2">Subscription</th>
+                  <th className="py-2 pr-2 text-right">Avg / day</th>
+                  <th className="py-2 pr-2 text-right">Highest day</th>
+                  <th className="py-2 pr-2 text-right">Limit</th>
+                  <th className="py-2 pr-2 text-right">Latest day</th>
+                  <th className="py-2 pr-2">Last 14 days</th>
+                  <th className="py-2">Fixed limit</th>
+                </tr>
+              </thead>
+            )}
+            <tbody>
+              {groups.map(([tid, g]) => (
+                <Fragment key={tid}>
+                  <tr className="bg-slate-800/60">
+                    <td colSpan={8} className="px-2 py-1.5 text-xs font-semibold text-slate-300">
+                      <button onClick={() => setOpen(o => ({ ...o, [tid]: !o[tid] }))} className="inline-flex items-center gap-1">
+                        {open[tid] === false ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                        {g.name} <span className="font-normal text-slate-500">· {g.subs.length} subscriptions</span>
+                      </button>
+                    </td>
+                  </tr>
+                  {open[tid] !== false && g.subs.map(s => {
+                    const r = s.rule;
+                    const hot = r && s.latest_amount > r.limit;
+                    const key = `${s.tenant_id}/${s.subscription_id}`;
+                    return (
+                      <tr key={key} className="border-b border-slate-800/70 align-middle">
+                        <td className="py-2 pr-2">
+                          <input type="checkbox" aria-label="Alert on" checked={s.enabled} disabled={!canEdit} onChange={e => setSub(s, { enabled: e.target.checked })} />
+                        </td>
+                        <td className="py-2 pr-2">
+                          <p className="text-white">{s.subscription_name}</p>
+                          <p className="font-mono text-[11px] text-slate-500">{s.subscription_id}</p>
+                          {s.error && <p className="text-[11px] text-red-500">{s.error}</p>}
+                        </td>
+                        <td className="py-2 pr-2 text-right tabular-nums">{r ? money(r.avg, s.currency) : '—'}</td>
+                        <td className="py-2 pr-2 text-right tabular-nums">{r ? money(r.max, s.currency) : '—'}</td>
+                        <td className="py-2 pr-2 text-right tabular-nums font-medium" title={r ? (r.fixed ? 'Fixed limit' : `Higher of ${money(r.by_avg, s.currency)} (average) and ${money(r.by_spike, s.currency)} (highest day)`) : `Needs at least 14 days of data (${s.days_stored} stored)`}>
+                          {r ? money(r.limit, s.currency) : <span className="text-xs text-slate-500">learning</span>}
+                        </td>
+                        <td className={`py-2 pr-2 text-right tabular-nums ${hot ? 'font-semibold text-[#c2410c]' : ''}`}>
+                          {s.latest_day ? <>{money(s.latest_amount, s.currency)}<br /><span className="text-[11px] font-normal text-slate-500">{s.latest_day}</span></> : '—'}
+                        </td>
+                        <td className="py-2 pr-2"><Spark recent={s.recent} limit={r?.limit} /></td>
+                        <td className="py-2">
+                          <input type="number" min="0" placeholder="auto" disabled={!canEdit}
+                            value={limits[key] ?? (s.fixed_limit ?? '')}
+                            onChange={e => setLimits(l => ({ ...l, [key]: e.target.value }))}
+                            onBlur={e => {
+                              const v = e.target.value === '' ? null : Number(e.target.value);
+                              if (v !== (s.fixed_limit ?? null)) setSub(s, { fixed_limit: v });
+                            }}
+                            className="w-24 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-right text-sm text-white placeholder-slate-600" />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* History */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
+        <h2 className="mb-3 text-sm font-semibold text-white">Alerts sent</h2>
+        {!data.events.length && <p className="text-sm text-slate-500">No alerts yet.</p>}
+        <div className="space-y-2">
+          {data.events.map(ev => {
+            const top = JSON.parse(ev.top || '[]');
+            return (
+              <details key={ev.id} className="rounded-xl border border-slate-800 bg-slate-800/40 px-3 py-2">
+                <summary className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                  <span className="font-medium text-white">{ev.day}</span>
+                  <span className="text-slate-300">{ev.tenant_name} / {ev.subscription_name}</span>
+                  <span className="font-semibold text-[#c2410c]">{money(ev.amount, ev.currency)}</span>
+                  <span className="text-xs text-slate-500">limit {money(ev.threshold, ev.currency)}</span>
+                  <span className={`ml-auto text-xs ${ev.error ? 'text-red-500' : 'text-emerald-600'}`}>
+                    {ev.error ? ev.error : `Mailed to ${ev.sent_to}`}
+                  </span>
+                </summary>
+                {top.length > 0 && (
+                  <table className="mt-2 w-full text-xs">
+                    <thead><tr className="text-left text-slate-500"><th className="py-1">Resource</th><th>Service</th><th className="text-right">That day</th><th className="text-right">Usual / day</th></tr></thead>
+                    <tbody>
+                      {top.map(t => (
+                        <tr key={t.resource_id} className="border-t border-slate-800">
+                          <td className="py-1 text-slate-200" title={t.resource_id}>{t.resource}</td>
+                          <td className="text-slate-400">{t.service}</td>
+                          <td className="text-right tabular-nums">{money(t.amount, ev.currency)}</td>
+                          <td className="text-right tabular-nums text-slate-400">{money(t.usual, ev.currency)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </details>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function NumberBox({ value, min, max, disabled, onSave }) {
+  // Keyed on the saved value by the parent row, so a fresh value resets it.
+  const [v, setV] = useState(value);
+  return (
+    <input type="number" min={min} max={max} value={v} disabled={disabled}
+      onChange={e => setV(e.target.value)}
+      onBlur={() => { const n = Number(v); if (!Number.isNaN(n) && n !== Number(value)) onSave(n); }}
+      className="w-16 rounded-md border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-right text-sm text-white" />
+  );
+}

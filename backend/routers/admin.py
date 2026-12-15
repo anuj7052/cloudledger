@@ -326,5 +326,7 @@ async def delete_user(
     await db.execute("DELETE FROM service_principals WHERE user_id = ?", (user_id,))
     await db.execute("DELETE FROM session_tokens WHERE user_id = ?", (user_id,))
     await db.execute("DELETE FROM cost_reader_tenants WHERE user_id = ?", (user_id,))
+    for table in ("cost_daily", "cost_sync", "cost_alert_settings", "cost_alert_subs", "cost_alert_events"):
+        await db.execute(f"DELETE FROM {table} WHERE owner_id = ?", (user_id,))
     await db.execute("DELETE FROM users WHERE id = ?", (user_id,))
     await db.commit()
