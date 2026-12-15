@@ -278,13 +278,14 @@ def shape_ticket(t, host=''):
             'requester': requester.get('name') or requester.get('email') or '', 'requester_email': requester.get('email') or '',
             'company_id': t.get('company_id'), 'url': f"{host or _host(settings.FRESHDESK_DOMAIN)}/a/tickets/{t['id']}",
             'opened_at': t.get('created_at') or '', 'resolved_at': stats.get('resolved_at') or stats.get('closed_at') or '',
-            'first_response_at': stats.get('first_responded_at') or ''}
+            'first_response_at': stats.get('first_responded_at') or '',
+            'tags': [str(x)[:80] for x in (t.get('tags') or [])][:20], 'responder_id': t.get('responder_id')}
 
 
 MAX_TICKET_PAGES = 300
 MAX_TICKETS = 50000
 # Bump when the stored ticket shape changes: the next sync refetches the full history.
-TICKET_VERSION = 2
+TICKET_VERSION = 3  # 3: tags and the assigned agent
 
 
 class Freshdesk:
@@ -343,7 +344,28 @@ class Freshdesk:
                     out[t['id']] = shape_ticket(t, self.host)
                 if len(rows or []) < 100:
                     break
+        names = await self.agents() if out else {}
+        for t in out.values():
+            t['agent'] = names.get(t.get('responder_id'), '') if t.get('responder_id') else ''
         return list(out.values())
+
+    async def agents(self):
+        """Agent id → name, for "assigned to". Read once per sync; empty when the key may not list agents."""
+        if getattr(self, '_agents', None) is not None:
+            return self._agents
+        names = {}
+        try:
+            for page in range(1, 21):
+                rows = await self.call('GET', '/agents', params={'per_page': 100, 'page': page})
+                for a in rows or []:
+                    contact = a.get('contact') or {}
+                    names[a.get('id')] = (contact.get('name') or contact.get('email') or '')[:120]
+                if len(rows or []) < 100:
+                    break
+        except HTTPException:
+            pass
+        self._agents = names
+        return names
 
     async def ticket(self, ticket_id):
         t = await self.call('GET', f'/tickets/{int(ticket_id)}', params={'include': 'requester,stats'})

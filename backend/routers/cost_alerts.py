@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 class SettingsBody(BaseModel):
     enabled: Optional[bool] = None
     new_services: Optional[bool] = None
+    changes: Optional[bool] = None
     recipients: Optional[List[str]] = None
     avg_pct: Optional[float] = None
     spike_pct: Optional[float] = None
@@ -51,7 +52,12 @@ async def get_alerts(user=Depends(get_current_user), db: aiosqlite.Connection = 
                           'sent_to,sent_at,error FROM cost_new_resources WHERE owner_id=? ORDER BY day DESC, id DESC LIMIT 100',
                           (owner,)) as cursor:
         new_services = [dict(r) for r in await cursor.fetchall()]
+    async with db.execute('SELECT id,tenant_id,subscription_id,tenant_name,subscription_name,at,day,kind,resource_id,resource_group,'
+                          'summary,caller,sent_to,sent_at,error FROM cost_resource_changes WHERE owner_id=? ORDER BY at DESC, id DESC LIMIT 200',
+                          (owner,)) as cursor:
+        changes = [dict(r) for r in await cursor.fetchall()]
     return {
+        'changes': changes,
         'new_services': new_services,
         'settings': await cost_alerts.get_settings(db, owner),
         'subscriptions': await cost_alerts.overview(db, owner),

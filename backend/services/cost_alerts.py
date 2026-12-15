@@ -61,7 +61,9 @@ MIN_HISTORY_DAYS = 14   # no alert until a subscription has this much history
 SPIKE_FACTOR = 1.5      # a day this many times the usual day is a spike
 NEW_MIN_AMOUNT = 1.0    # a new resource below this on its first day is not mailed
 EMAIL = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
-DEFAULTS = {'enabled': 1, 'recipients': [], 'avg_pct': 25.0, 'spike_pct': 10.0, 'new_services': 1,
+CHANGE_LOOKBACK_HOURS = 72  # the furthest back one run reads the Activity Log
+MAX_CHANGES_MAILED = 40
+DEFAULTS = {'enabled': 1, 'recipients': [], 'avg_pct': 25.0, 'spike_pct': 10.0, 'new_services': 1, 'changes': 1,
             'baseline_days': BASELINE_DAYS, 'spike_days': SPIKE_DAYS}
 
 SCHEMAS = {
@@ -97,6 +99,15 @@ SCHEMAS = {
         currency TEXT NOT NULL DEFAULT '', sent_to TEXT NOT NULL DEFAULT '', sent_at TEXT NOT NULL DEFAULT '',
         error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '',
         UNIQUE(owner_id, tenant_id, subscription_id, resource_id))""",
+    # Resources created, changed or deleted, from each subscription's Activity Log.
+    'cost_resource_changes': """CREATE TABLE IF NOT EXISTS cost_resource_changes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, tenant_id TEXT NOT NULL,
+        subscription_id TEXT NOT NULL, tenant_name TEXT NOT NULL DEFAULT '', subscription_name TEXT NOT NULL DEFAULT '',
+        event_id TEXT NOT NULL, at TEXT NOT NULL DEFAULT '', day TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'changed',
+        resource_id TEXT NOT NULL DEFAULT '', resource_group TEXT NOT NULL DEFAULT '', operation TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL DEFAULT '', caller TEXT NOT NULL DEFAULT '', notified INTEGER NOT NULL DEFAULT 0,
+        sent_to TEXT NOT NULL DEFAULT '', sent_at TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT '', UNIQUE(owner_id, tenant_id, subscription_id, event_id))""",
 }
 INDEXES = ['CREATE INDEX IF NOT EXISTS idx_cost_daily_sub ON cost_daily(owner_id, tenant_id, subscription_id, day)']
 _running: set = set()
@@ -112,7 +123,12 @@ async def ensure(db):
     for ddl in INDEXES:
         await db.execute(ddl)
     from core.db import _add_missing_columns
-    await _add_missing_columns(db, 'cost_alert_settings', {'new_services': 'INTEGER NOT NULL DEFAULT 1'})
+    await _add_missing_columns(db, 'cost_alert_settings', {'new_services': 'INTEGER NOT NULL DEFAULT 1', 'changes': 'INTEGER NOT NULL DEFAULT 1'})
+    await _add_missing_columns(db, 'cost_sync', {'changes_until': "TEXT NOT NULL DEFAULT ''", 'changes_error': "TEXT NOT NULL DEFAULT ''"})
+    try:  # alert notes used a colour the notes editor does not offer
+        await db.execute("UPDATE cost_notes SET color='orange' WHERE source='alert' AND color='red'")
+    except Exception:  # noqa: BLE001  (cost_notes may not exist yet in a fresh database)
+        pass
 
 
 # ── Settings ───────────────────────────────────────────────────────────────
@@ -146,13 +162,14 @@ async def save_settings(db, owner, body):
     cur['spike_days'] = min(max(int(cur['spike_days']), 7), 90)
     cur['enabled'] = 1 if cur['enabled'] else 0
     cur['new_services'] = 1 if cur['new_services'] else 0
+    cur['changes'] = 1 if cur['changes'] else 0
     await db.execute(
-        """INSERT INTO cost_alert_settings(owner_id,enabled,recipients,avg_pct,spike_pct,baseline_days,spike_days,new_services,updated_at)
-           VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(owner_id) DO UPDATE SET enabled=excluded.enabled, recipients=excluded.recipients,
+        """INSERT INTO cost_alert_settings(owner_id,enabled,recipients,avg_pct,spike_pct,baseline_days,spike_days,new_services,changes,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(owner_id) DO UPDATE SET enabled=excluded.enabled, recipients=excluded.recipients,
            avg_pct=excluded.avg_pct, spike_pct=excluded.spike_pct, baseline_days=excluded.baseline_days,
-           spike_days=excluded.spike_days, new_services=excluded.new_services, updated_at=excluded.updated_at""",
+           spike_days=excluded.spike_days, new_services=excluded.new_services, changes=excluded.changes, updated_at=excluded.updated_at""",
         (owner, cur['enabled'], json.dumps(cur['recipients']), cur['avg_pct'], cur['spike_pct'],
-         cur['baseline_days'], cur['spike_days'], cur['new_services'], now_iso()))
+         cur['baseline_days'], cur['spike_days'], cur['new_services'], cur['changes'], now_iso()))
     await db.commit()
     return cur
 
@@ -302,6 +319,7 @@ async def sync_owner(db, owner, user, include_signed_in=False):
     from services.cost_client import friendly_error
     from services.token_resolver import resolve_tenant_token
     tenants = await get_tenants(user, db)
+    watch = bool((await get_settings(db, owner)).get('changes', 1))
     summary = {'tenants': 0, 'subscriptions': 0, 'errors': []}
     for t in tenants:
         if t.source == 'delegated' and not include_signed_in:
@@ -331,12 +349,96 @@ async def sync_owner(db, owner, user, include_signed_in=False):
             try:
                 await sync_subscription(db, owner, t.tenant_id, name, sid, sname, token)
                 summary['subscriptions'] += 1
+                if watch:
+                    await sync_changes(db, owner, t.tenant_id, name, sid, sname, token)
+                    await db.commit()
             except Exception as err:  # noqa: BLE001
                 await _mark(db, owner, t.tenant_id, sid, name, sname, friendly_error(err))
                 await db.commit()
                 summary['errors'].append(f'{name} / {sname}: {friendly_error(err)}')
     summary['alerts'] = await check_owner(db, owner)
     return summary
+
+
+# ── Resource changes (Activity Log) ─────────────────────────────────────────
+
+# Writes that are bookkeeping rather than a change to a resource someone pays for.
+CHANGE_SKIP = ('microsoft.resources/deployments', 'microsoft.authorization/', 'microsoft.resources/tags',
+               'microsoft.insights/diagnosticsettings', 'microsoft.advisor/', 'microsoft.security/',
+               'microsoft.policyinsights/', 'microsoft.resourcehealth/', 'microsoft.costmanagement/')
+CHANGE_FIELDS = ['eventDataId', 'eventTimestamp', 'operationName', 'status', 'resourceId', 'resourceGroupName',
+                 'caller', 'correlationId', 'properties']
+
+
+def change_of(entry):
+    """One Activity Log entry as a created / changed / deleted record, or None when it is not one."""
+    from services.activity import caller_of, describe_operation
+    op = entry.get('operationName')
+    op = (op.get('value') if isinstance(op, dict) else op) or ''
+    status = entry.get('status')
+    status = (status.get('value') if isinstance(status, dict) else status) or ''
+    verb = op.rsplit('/', 1)[-1].lower()
+    rid = entry.get('resourceId') or ''
+    if status.lower() != 'succeeded' or verb not in ('write', 'delete') or not rid:
+        return None
+    if any(op.lower().startswith(s) for s in CHANGE_SKIP):
+        return None
+    code = str((entry.get('properties') or {}).get('statusCode') or '').lower()
+    kind = 'deleted' if verb == 'delete' else ('created' if code == 'created' else 'changed')
+    at = entry.get('eventTimestamp') or ''
+    return {'event_id': entry.get('eventDataId') or f"{entry.get('correlationId', '')}:{rid}", 'at': at[:19], 'day': at[:10],
+            'kind': kind, 'resource_id': rid, 'resource_group': entry.get('resourceGroupName') or '', 'operation': op,
+            'summary': describe_operation(op), 'caller': caller_of(entry)[:200], 'correlation': entry.get('correlationId') or ''}
+
+
+def collapse(changes):
+    """One record per resource and kind within one operation (a create also writes sub-resources)."""
+    seen, out = {}, []
+    for c in sorted(changes, key=lambda c: c['at']):
+        key = (c['correlation'], c['resource_id'].lower(), c['kind'])
+        if key in seen:
+            continue
+        seen[key] = True
+        out.append(c)
+    return out
+
+
+async def sync_changes(db, owner, tenant_id, tenant_name, sub_id, sub_name, token, now=None):
+    """Read the Activity Log since the last run and store resources created, changed or deleted.
+    The first run only sets the starting point, so connecting a subscription does not mail its history."""
+    from services.activity import fetch_activity
+    now = now or datetime.now(timezone.utc)
+    async with db.execute('SELECT changes_until FROM cost_sync WHERE owner_id=? AND tenant_id=? AND subscription_id=?',
+                          (owner, tenant_id, sub_id)) as cursor:
+        row = await cursor.fetchone()
+    until = row[0] if row else ''
+    stamp = now.isoformat(timespec='seconds')
+    if not until:
+        await db.execute("UPDATE cost_sync SET changes_until=?, changes_error='' WHERE owner_id=? AND tenant_id=? AND subscription_id=?",
+                         (stamp, owner, tenant_id, sub_id))
+        return 0
+    start = max(datetime.fromisoformat(until) - timedelta(minutes=15), now - timedelta(hours=CHANGE_LOOKBACK_HOURS))
+    try:
+        entries = await fetch_activity(token, sub_id, start=start, end=now, select=CHANGE_FIELDS, max_entries=3000)
+    except Exception as err:  # noqa: BLE001
+        code = getattr(getattr(err, 'response', None), 'status_code', None)
+        reason = ('Needs the Reader role (or Monitoring Reader) on this subscription to read the Activity Log.'
+                  if code in (401, 403) else 'The Activity Log could not be read; it is retried on the next run.')
+        await db.execute('UPDATE cost_sync SET changes_error=? WHERE owner_id=? AND tenant_id=? AND subscription_id=?',
+                         (reason, owner, tenant_id, sub_id))
+        return 0
+    added = 0
+    for c in collapse([c for c in (change_of(e) for e in entries) if c]):
+        cursor = await db.execute(
+            'INSERT INTO cost_resource_changes(owner_id,tenant_id,subscription_id,tenant_name,subscription_name,event_id,at,day,kind,'
+            'resource_id,resource_group,operation,summary,caller,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) '
+            'ON CONFLICT(owner_id,tenant_id,subscription_id,event_id) DO NOTHING',
+            (owner, tenant_id, sub_id, tenant_name, sub_name, c['event_id'], c['at'], c['day'], c['kind'], c['resource_id'],
+             c['resource_group'], c['operation'], c['summary'], c['caller'], now_iso()))
+        added += cursor.rowcount == 1
+    await db.execute("UPDATE cost_sync SET changes_until=?, changes_error='' WHERE owner_id=? AND tenant_id=? AND subscription_id=?",
+                     (stamp, owner, tenant_id, sub_id))
+    return added
 
 
 MONTHLY_EVERY_HOURS = 20
@@ -519,11 +621,23 @@ async def check_owner(db, owner, today=None, send=True):
                         'rule': info, 'top': top})
             await _note(db, owner, s['tenant_id'], s['subscription_id'], day, f"spike:{s['subscription_id']}:{day}",
                         f"Cost alert: {money(days[day], currency)} against limit {money(info['limit'], currency)}"
-                        + (f" (top: {top[0]['resource']})" if top else ''), 'red')
+                        + (f" (top: {top[0]['resource']})" if top else ''), 'orange')
+    changes = []
+    if cfg.get('changes', 1):
+        async with db.execute('SELECT * FROM cost_resource_changes WHERE owner_id=? AND notified=0 ORDER BY at', (owner,)) as cursor:
+            changes = [dict(r) for r in await cursor.fetchall()]
+        for c in changes:
+            c['billing'] = names.get((c['tenant_id'], c['subscription_id']))
+            c['resource'] = c['resource_id'].rstrip('/').rsplit('/', 1)[-1]
+            await _note(db, owner, c['tenant_id'], c['subscription_id'], c['day'], f"change:{c['subscription_id']}:{c['event_id']}",
+                        f"Resource {c['kind']}: {c['resource']} ({c['summary']}) by {c['caller'] or 'unknown'}", 'pink')
     await db.commit()
-    if (new or fresh) and send:
-        await mail_events(db, owner, cfg, new, fresh)
-    return len(new) + len(fresh)
+    if (new or fresh or changes) and send:
+        await mail_events(db, owner, cfg, new, fresh, changes)
+    elif changes:  # nothing to send (mail off): don't hold them for ever
+        await db.executemany('UPDATE cost_resource_changes SET notified=1 WHERE id=?', [(c['id'],) for c in changes])
+        await db.commit()
+    return len(new) + len(fresh) + len(changes)
 
 
 def money(amount, currency):
@@ -536,14 +650,20 @@ def _who(ev):
     return f" (billing: {who})" if who else ''
 
 
-def render(events, cfg, fresh=()):
-    fresh = list(fresh or [])
-    if events and not fresh and len(events) == 1:
+def render(events, cfg, fresh=(), changes=()):
+    fresh, changes = list(fresh or []), list(changes or [])
+    if changes and not events and not fresh:
+        kinds = {c['kind'] for c in changes}
+        verb = ' / '.join(k for k in ('created', 'changed', 'deleted') if k in kinds)
+        subject = f"Azure: {len(changes)} resource{'s' if len(changes) > 1 else ''} {verb}"
+    elif events and not fresh and len(events) == 1 and not changes:
         subject = f"Azure cost alert: {events[0]['subscription_name']} {money(events[0]['amount'], events[0]['currency'])} on {events[0]['day']}"
     elif fresh and not events:
         subject = f"Azure: {len(fresh)} new service{'s' if len(fresh) > 1 else ''} started billing"
     else:
         subject = f"Azure cost alert: {len(events)} over the daily limit, {len(fresh)} new service{'s' if len(fresh) != 1 else ''}"
+        if changes:
+            subject += f", {len(changes)} resource change{'s' if len(changes) != 1 else ''}"
     e = html.escape
     cell = "padding:6px 10px;border:1px solid #e5e7eb"
     parts = ["<div style='font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#111'>"]
@@ -582,6 +702,23 @@ def render(events, cfg, fresh=()):
                          f"<td style='{cell}'>{e(f['resource'])}</td><td style='{cell}'>{e(f['service'] or '')}</td>"
                          f"<td style='{cell}'>{e(f['day'])}</td><td style='{cell};text-align:right'>{e(money(f['amount'], f['currency']))}</td></tr>")
         parts.append('</table>')
+    if changes:
+        colour = {'created': '#15803d', 'changed': '#1d4ed8', 'deleted': '#b91c1c'}
+        parts.append("<p><b>Resources created, changed or deleted</b> (from the Azure Activity Log):</p>"
+                     "<table style='border-collapse:collapse;width:100%;max-width:820px'>"
+                     f"<tr style='background:#f8fafc'><th style='text-align:left;{cell}'>When (UTC)</th>"
+                     f"<th style='text-align:left;{cell}'>What</th><th style='text-align:left;{cell}'>Resource</th>"
+                     f"<th style='text-align:left;{cell}'>Tenant / subscription</th><th style='text-align:left;{cell}'>By</th></tr>")
+        for c in changes[:MAX_CHANGES_MAILED]:
+            parts.append(f"<tr><td style='{cell}'>{e(c['at'].replace('T', ' '))}</td>"
+                         f"<td style='{cell}'><b style='color:{colour.get(c['kind'], '#111')}'>{e(c['kind'].title())}</b><br>"
+                         f"<span style='color:#555;font-size:12px'>{e(c['summary'])}</span></td>"
+                         f"<td style='{cell}'>{e(c['resource'])}<br><span style='color:#555;font-size:12px'>{e(c['resource_group'])}</span></td>"
+                         f"<td style='{cell}'>{e(c['tenant_name'])} / {e(c['subscription_name'])}{e(_who(c))}</td>"
+                         f"<td style='{cell}'>{e(c['caller'] or '')}</td></tr>")
+        parts.append('</table>')
+        if len(changes) > MAX_CHANGES_MAILED:
+            parts.append(f"<p>And {len(changes) - MAX_CHANGES_MAILED} more; all are listed in Cloudledger: Cost alerts.</p>")
     parts.append("<p style='color:#555;font-size:12px'>Recent days are still being filled in by Azure, so amounts can rise a little. "
                  'Change limits and recipients in Cloudledger: Cost alerts.</p></div>')
     return subject, ''.join(parts)
@@ -606,7 +743,7 @@ def mail_error(exc):
     return f'ACS could not send the mail ({name}).'
 
 
-async def mail_events(db, owner, cfg, events, fresh=()):
+async def mail_events(db, owner, cfg, events, fresh=(), changes=()):
     from services import workspace_config
     recipients = cfg['recipients']
     error = ''
@@ -617,7 +754,7 @@ async def mail_events(db, owner, cfg, events, fresh=()):
         if not sender:
             error = 'No mail sender (ACS) is connected for this workspace.'
         else:
-            subject, body = render(events, cfg, fresh)
+            subject, body = render(events, cfg, fresh, changes)
             try:
                 await asyncio.to_thread(_send, sender, recipients, subject, body)
             except Exception as exc:  # noqa: BLE001
@@ -628,6 +765,8 @@ async def mail_events(db, owner, cfg, events, fresh=()):
         await db.execute('UPDATE cost_alert_events SET sent_to=?, sent_at=?, error=? WHERE id=?', (*stamp, ev['id']))
     for f in fresh or []:
         await db.execute('UPDATE cost_new_resources SET sent_to=?, sent_at=?, error=? WHERE id=?', (*stamp, f['id']))
+    for c in changes or []:
+        await db.execute('UPDATE cost_resource_changes SET notified=1, sent_to=?, sent_at=?, error=? WHERE id=?', (*stamp, c['id']))
     await db.commit()
     return error
 
@@ -642,7 +781,7 @@ async def send_test(db, owner):
         return 'No mail sender (ACS) is connected for this workspace.'
     body = ("<div style='font-family:Segoe UI,Arial,sans-serif'><p>This is a test of Cloudledger cost alerts.</p>"
             f"<p>Alerts are sent when a day's cost goes above the usual day + {cfg['avg_pct']:g}%, or on a day of the month that "
-            f"spiked in the last 2 months, above that spike + {cfg['spike_pct']:g}%. New services are reported on their first day.</p></div>")
+            f"spiked in the last 2 months, above that spike + {cfg['spike_pct']:g}%. New services are reported on their first day, and resources created, changed or deleted within a few hours.</p></div>")
     try:
         await asyncio.to_thread(_send, sender, cfg['recipients'], 'Cloudledger cost alerts: test mail', body)
     except Exception as exc:  # noqa: BLE001

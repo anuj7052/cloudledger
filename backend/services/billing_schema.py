@@ -230,6 +230,8 @@ MIGRATIONS = {
     # Mail inbox folders: inbox / archive / deleted (folder_from: where a deleted mail goes back to).
     "billing_mail_items": {"folder": "TEXT NOT NULL DEFAULT 'inbox'", "folder_from": "TEXT NOT NULL DEFAULT ''"},
     "billing_changes": {"reason": "TEXT NOT NULL DEFAULT ''"},
+    # Ticket filters: assigned agent and tags (JSON list).
+    "billing_crm_tickets": {"agent": "TEXT NOT NULL DEFAULT ''", "tags": "TEXT NOT NULL DEFAULT '[]'"},
     "billing_ledger": {"distributor": "TEXT NOT NULL DEFAULT ''", "distributor_invoice": "TEXT NOT NULL DEFAULT ''", "billing_type": "TEXT NOT NULL DEFAULT 'Azure usage'", "received_amount": "TEXT", "received_on": "TEXT NOT NULL DEFAULT ''", "cost_scope": "TEXT NOT NULL DEFAULT 'subscription'", "proof_documents": "TEXT NOT NULL DEFAULT '[]'"},
     "billing_workloads": {"owner": "TEXT NOT NULL DEFAULT ''"},
     "billing_extra_charges": {"distributor": "TEXT NOT NULL DEFAULT ''", "distributor_amount": "TEXT", "distributor_invoice": "TEXT NOT NULL DEFAULT ''", "notes": "TEXT NOT NULL DEFAULT ''",

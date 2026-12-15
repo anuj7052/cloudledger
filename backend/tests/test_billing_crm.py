@@ -287,3 +287,36 @@ def test_ticket_report_by_type():
     assert {x['id']: x['type'] for x in r['tickets']}[4] == 'No type'
     only = routes.ticket_report([x for x in rows if routes.type_of(x) == 'Azure'], {'a': 'Acme'}, date(2026, 4, 1), date(2026, 4, 30))
     assert only['totals']['created'] == 2
+
+
+def test_shape_ticket_keeps_tags_and_assigned_agent_id():
+    t = crm.shape_ticket({'id': 3, 'status': 2, 'tags': ['azure', 'billing'], 'responder_id': 42})
+    assert t['tags'] == ['azure', 'billing'] and t['responder_id'] == 42
+
+
+@pytest.mark.asyncio
+async def test_ticket_report_filters_by_requester_agent_and_tag(db):  # noqa: F811
+    from datetime import date
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme Retail'), USER, db)
+    rows = [
+        {'id': 1, 'subject': 'VM down', 'status': 'Open', 'status_code': 2, 'requester': 'Ravi', 'agent': 'Anu', 'tags': ['azure', 'vm'], 'opened_at': '2026-04-05T10:00:00Z'},
+        {'id': 2, 'subject': 'Invoice', 'status': 'Open', 'status_code': 2, 'requester': 'Meera', 'agent': '', 'tags': ['billing'], 'opened_at': '2026-04-06T10:00:00Z'},
+        {'id': 3, 'subject': 'Disk', 'status': 'Open', 'status_code': 2, 'requester': 'Ravi', 'agent': 'Sam', 'tags': ['azure'], 'opened_at': '2026-04-07T10:00:00Z'},
+    ]
+    await routes.index_tickets(db, 1, c['id'], {'tickets': rows, 'tickets_synced_at': '2026-04-08T00:00:00Z'})
+    await db.commit()
+    start, end = date(2026, 4, 1), date(2026, 4, 30)
+
+    async def report(**kw):
+        args = {'customer_id': '', 'ticket_type': '', 'requester': '', 'agent': '', 'tag': '', **kw}
+        return await routes.tickets_report(start, end, user=USER, db=db, **args)
+    every = await report()
+    assert every['requester_options'] == [{'value': 'Ravi', 'count': 2}, {'value': 'Meera', 'count': 1}]
+    assert {o['value'] for o in every['agent_options']} == {'Anu', 'Sam', 'Unassigned'}
+    assert every['tag_options'][0] == {'value': 'azure', 'count': 2}
+    assert next(t for t in every['tickets'] if t['id'] == 1)['tags'] == ['azure', 'vm']
+    assert [t['id'] for t in (await report(requester='Ravi'))['tickets']] == [3, 1]
+    assert [t['id'] for t in (await report(agent='Unassigned'))['tickets']] == [2]
+    assert [t['id'] for t in (await report(tag='azure', agent='Sam'))['tickets']] == [3]
+    # the filter lists stay complete while a filter is on
+    assert len((await report(tag='billing'))['tag_options']) == 3

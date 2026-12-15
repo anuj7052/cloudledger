@@ -168,3 +168,84 @@ def test_auth_error_explains_without_secrets():
         pass
     msg = cost_alerts.mail_error(ClientAuthenticationError('endpoint=https://x;accesskey=SECRET'))
     assert 'disabled subscription' in msg and 'SECRET' not in msg
+
+
+def _entry(op, rid, status='Succeeded', code='OK', at='2026-12-15T05:00:00Z', eid='e1', corr='c1', caller='ops@x.com'):
+    return {'eventDataId': eid, 'eventTimestamp': at, 'operationName': {'value': op}, 'status': {'value': status},
+            'resourceId': rid, 'resourceGroupName': 'rg1', 'caller': caller, 'correlationId': corr,
+            'properties': {'statusCode': code}}
+
+
+def test_activity_entries_become_created_changed_deleted():
+    vm = '/subscriptions/s1/resourceGroups/rg1/providers/Microsoft.Compute/virtualMachines/vm1'
+    assert cost_alerts.change_of(_entry('Microsoft.Compute/virtualMachines/write', vm, code='Created'))['kind'] == 'created'
+    assert cost_alerts.change_of(_entry('Microsoft.Compute/virtualMachines/write', vm))['kind'] == 'changed'
+    assert cost_alerts.change_of(_entry('Microsoft.Compute/virtualMachines/delete', vm))['kind'] == 'deleted'
+    # not changes: a started (not finished) write, a read, an action, a deployment record, a role assignment
+    assert cost_alerts.change_of(_entry('Microsoft.Compute/virtualMachines/write', vm, status='Started')) is None
+    assert cost_alerts.change_of(_entry('Microsoft.Compute/virtualMachines/read', vm)) is None
+    assert cost_alerts.change_of(_entry('Microsoft.Compute/virtualMachines/start/action', vm)) is None
+    assert cost_alerts.change_of(_entry('Microsoft.Resources/deployments/write', vm)) is None
+    assert cost_alerts.change_of(_entry('Microsoft.Authorization/roleAssignments/write', vm)) is None
+
+
+def test_one_operation_on_one_resource_is_one_record():
+    vm = '/subscriptions/s1/resourceGroups/rg1/providers/Microsoft.Compute/virtualMachines/vm1'
+    rows = [cost_alerts.change_of(_entry('Microsoft.Compute/virtualMachines/write', vm, eid=f'e{i}')) for i in range(3)]
+    assert len(cost_alerts.collapse(rows)) == 1
+
+
+async def test_resource_changes_are_read_after_the_first_run_and_mailed_once(isolated_db, two_customers, monkeypatch):
+    from datetime import datetime, timezone
+    from services import activity
+    owner = two_customers['alice']['id']
+    await cost_alerts.ensure(isolated_db)
+    await seed(isolated_db, owner, flat(1000, days=5))
+    await cost_alerts.save_settings(isolated_db, owner, {'recipients': ['ops@x.com']})
+    vm = '/subscriptions/s1/resourceGroups/rg1/providers/Microsoft.Compute/virtualMachines/vm-new'
+    calls = []
+
+    async def fake_fetch(token, sub, **kw):
+        calls.append(kw)
+        return [_entry('Microsoft.Compute/virtualMachines/write', vm, code='Created', eid='a'),
+                _entry('Microsoft.Compute/virtualMachines/write', vm, code='Created', eid='b'),
+                _entry('Microsoft.Sql/servers/databases/write', vm + 'db', eid='c', corr='c2')]
+    monkeypatch.setattr(activity, 'fetch_activity', fake_fetch)
+    t0 = datetime(2026, 12, 15, 0, tzinfo=timezone.utc)
+    # first run: only sets the starting point, nothing read or mailed
+    assert await cost_alerts.sync_changes(isolated_db, owner, 't1', 'Customer A', 's1', 'Prod', 'tok', now=t0) == 0 and not calls
+    assert await cost_alerts.sync_changes(isolated_db, owner, 't1', 'Customer A', 's1', 'Prod', 'tok', now=t0 + timedelta(hours=6)) == 2
+    assert calls[0]['start'] == t0 - timedelta(minutes=15)
+    # read again (overlap): nothing new
+    assert await cost_alerts.sync_changes(isolated_db, owner, 't1', 'Customer A', 's1', 'Prod', 'tok', now=t0 + timedelta(hours=12)) == 0
+    await isolated_db.commit()
+    sent = []
+
+    async def sender(o):
+        return ('conn', 'alerts@x.com')
+    monkeypatch.setattr(workspace_config, 'mail_sender', sender)
+    monkeypatch.setattr(cost_alerts, '_send', lambda s, to, subj, body: sent.append((subj, body)))
+    assert await cost_alerts.check_owner(isolated_db, owner, today=TODAY) == 2
+    assert 'created / changed' in sent[0][0] and 'vm-new' in sent[0][1] and 'ops@x.com' in sent[0][1]
+    assert await cost_alerts.check_owner(isolated_db, owner, today=TODAY) == 0
+    async with isolated_db.execute("SELECT color FROM cost_notes WHERE source='alert'") as c:
+        assert {r['color'] for r in await c.fetchall()} == {'pink'}
+
+
+async def test_activity_log_without_permission_is_reported(isolated_db, two_customers, monkeypatch):
+    import httpx
+    from datetime import datetime, timezone
+    from services import activity
+    owner = two_customers['alice']['id']
+    await cost_alerts.ensure(isolated_db)
+    await seed(isolated_db, owner, flat(1000, days=5))
+    req = httpx.Request('GET', 'https://management.azure.com/x')
+
+    async def denied(*a, **kw):
+        raise httpx.HTTPStatusError('no', request=req, response=httpx.Response(403, request=req))
+    monkeypatch.setattr(activity, 'fetch_activity', denied)
+    t0 = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    await cost_alerts.sync_changes(isolated_db, owner, 't1', 'A', 's1', 'Prod', 'tok', now=t0)
+    await cost_alerts.sync_changes(isolated_db, owner, 't1', 'A', 's1', 'Prod', 'tok', now=t0 + timedelta(hours=6))
+    async with isolated_db.execute('SELECT changes_error FROM cost_sync WHERE owner_id=?', (owner,)) as c:
+        assert 'Reader' in (await c.fetchone())[0]

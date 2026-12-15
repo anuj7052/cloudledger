@@ -243,6 +243,10 @@ export default function CostAlerts() {
                 <input type="checkbox" checked={!!form.new_services} disabled={!canEdit || saving} onChange={e => save({ new_services: e.target.checked })} />
                 Also mail when a new service or resource starts billing
               </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={!!form.changes} disabled={!canEdit || saving} onChange={e => save({ changes: e.target.checked })} />
+                Also mail when a resource is created, changed or deleted (Azure Activity Log)
+              </label>
               <p className="text-xs text-slate-500">
                 Example: usual day ₹1,000 → alert above ₹1,250. If the 1st was ₹2,000 in the last 2 months, on the 1st alert above ₹2,200.
                 You can set a fixed limit per subscription below. One mail per subscription per day.
@@ -310,6 +314,7 @@ export default function CostAlerts() {
                             <p className="text-[11px] text-sky-700">Billing: {[s.billing.customer, s.billing.workload].filter(Boolean).join(' · ')}</p>
                           )}
                           {s.error && <p className="text-[11px] text-red-500">{s.error}</p>}
+                          {s.changes_error && <p className="text-[11px] text-amber-600">Resource changes: {s.changes_error}</p>}
                         </td>
                         <td className="py-2 pr-2 text-right tabular-nums">
                           {r ? <>{money(r.normal, s.currency)}<span className="block text-[11px] text-[#c2410c]">alert &gt; {money(r.normal_limit, s.currency)}</span></> : <span className="text-xs text-slate-500">learning ({s.days_stored} of 14 days)</span>}
@@ -347,6 +352,8 @@ export default function CostAlerts() {
           </table>
         </div>
       </section>
+
+      <ResourceChanges changes={data.changes || []} />
 
       {/* New services */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
@@ -422,5 +429,64 @@ function NumberBox({ value, min, max, disabled, onSave }) {
       onChange={e => setV(e.target.value)}
       onBlur={() => { const n = Number(v); if (!Number.isNaN(n) && n !== Number(value)) onSave(n); }}
       className="w-16 rounded-md border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-right text-sm text-white" />
+  );
+}
+
+const KIND_STYLE = {
+  created: 'bg-emerald-500/15 text-emerald-600',
+  changed: 'bg-sky-500/15 text-sky-600',
+  deleted: 'bg-red-500/15 text-red-600',
+};
+
+/** Resources created, changed or deleted, from each subscription's Activity Log. */
+function ResourceChanges({ changes }) {
+  const [kind, setKind] = useState('all');
+  const [sub, setSub] = useState('all');
+  const subs = [...new Map(changes.map(c => [`${c.tenant_id}/${c.subscription_id}`, `${c.tenant_name} / ${c.subscription_name}`])).entries()];
+  const shown = changes.filter(c => (kind === 'all' || c.kind === kind) && (sub === 'all' || `${c.tenant_id}/${c.subscription_id}` === sub));
+  const count = k => changes.filter(c => c.kind === k).length;
+  return (
+    <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <h2 className="mr-auto text-sm font-semibold text-white">Resources created, changed or deleted</h2>
+        {['all', 'created', 'changed', 'deleted'].map(k => (
+          <button key={k} type="button" onClick={() => setKind(k)}
+            className={`rounded-lg px-2.5 py-1 text-xs font-medium ${kind === k ? 'bg-[#ea580c] text-[#fff]' : 'border border-slate-700 text-slate-300 hover:bg-slate-800'}`}>
+            {k === 'all' ? `All (${changes.length})` : `${k[0].toUpperCase()}${k.slice(1)} (${count(k)})`}
+          </button>
+        ))}
+        {subs.length > 1 && (
+          <select value={sub} onChange={e => setSub(e.target.value)} aria-label="Subscription"
+            className="max-w-xs rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100">
+            <option value="all">All subscriptions</option>
+            {subs.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+          </select>
+        )}
+      </div>
+      {!changes.length ? (
+        <p className="text-sm text-slate-500">None yet. Changes are read from the Azure Activity Log on every run, starting from the first run.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead><tr className="border-b border-slate-800 text-left text-xs text-slate-500"><th className="py-2 pr-2">When (UTC)</th><th className="py-2 pr-2">What</th><th className="py-2 pr-2">Resource</th><th className="py-2 pr-2">Tenant / subscription</th><th className="py-2 pr-2">By</th><th className="py-2">Mail</th></tr></thead>
+            <tbody>
+              {shown.map(c => (
+                <tr key={c.id} className="border-b border-slate-800/70 align-top">
+                  <td className="whitespace-nowrap py-1.5 pr-2 text-slate-300">{c.at.replace('T', ' ').slice(0, 16)}</td>
+                  <td className="py-1.5 pr-2">
+                    <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${KIND_STYLE[c.kind] || ''}`}>{c.kind}</span>
+                    <span className="block text-[11px] text-slate-500">{c.summary}</span>
+                  </td>
+                  <td className="py-1.5 pr-2 text-white" title={c.resource_id}>{c.resource_id.split('/').pop()}<span className="block text-[11px] text-slate-500">{c.resource_group}</span></td>
+                  <td className="py-1.5 pr-2 text-slate-300">{c.tenant_name} / {c.subscription_name}</td>
+                  <td className="max-w-[14rem] truncate py-1.5 pr-2 text-slate-400" title={c.caller}>{c.caller}</td>
+                  <td className={`py-1.5 text-xs ${c.error ? 'text-red-500' : 'text-emerald-600'}`}>{c.error || (c.sent_to ? `Mailed to ${c.sent_to}` : '')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }

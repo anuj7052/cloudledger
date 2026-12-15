@@ -37,9 +37,9 @@ function Kpi({ label, value, hint }) {
 }
 
 function csv(rows) {
-  const head = ['Ticket', 'Customer', 'Subject', 'Type', 'Status', 'Priority', 'Requester', 'Opened', 'Resolved', 'Resolution hours', 'Open days'];
+  const head = ['Ticket', 'Customer', 'Subject', 'Type', 'Status', 'Priority', 'Requester', 'Assigned to', 'Tags', 'Opened', 'Resolved', 'Resolution hours', 'Open days'];
   const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  return [head, ...rows.map(t => [t.id, t.customer, t.subject, t.type, t.status, t.priority, t.requester, t.opened_at, t.resolved_at, t.resolution_hours, t.open_days])].map(r => r.map(esc).join(',')).join('\n');
+  return [head, ...rows.map(t => [t.id, t.customer, t.subject, t.type, t.status, t.priority, t.requester, t.agent, (t.tags || []).join('; '), t.opened_at, t.resolved_at, t.resolution_hours, t.open_days])].map(r => r.map(esc).join(',')).join('\n');
 }
 
 export default function TicketReport({ customerId = '', canEdit = false, compact = false }) {
@@ -58,16 +58,20 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
   const [open, setOpen] = useState(null);
   const [syncing, setSyncing] = useState(false);
   const [type, setType] = useState('');
+  const [requester, setRequester] = useState('');
+  const [agent, setAgent] = useState('');
+  const [tag, setTag] = useState('');
 
   const range = kind === 'custom' ? custom : periodRange(kind, value, now);
   const load = useCallback(() => {
     if (!range.start || !range.end || range.end < range.start) return;
     setLoading(true);
-    api.getTicketReport({ start: range.start, end: range.end, ...(customer ? { customer_id: customer } : {}), ...(type ? { type } : {}) })
+    const filters = Object.fromEntries(Object.entries({ customer_id: customer, type, requester, agent, tag }).filter(([, v]) => v));
+    api.getTicketReport({ start: range.start, end: range.end, ...filters })
       .then(d => { setData(d); setError(''); })
       .catch(e => setError(errorMessage(e)))
       .finally(() => setLoading(false));
-  }, [range.start, range.end, customer, type]);
+  }, [range.start, range.end, customer, type, requester, agent, tag]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (!customerId) api.listBillingCustomers().then(r => setCustomers((r.items || r || []).filter(c => c.crm_account_id))).catch(() => {}); }, [customerId]);
 
@@ -86,7 +90,7 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
       if (show === 'range' && !t.in_range) return false;
       if (show === 'open' && !isOpen) return false;
       if (show === 'resolved' && (isOpen || !t.in_range)) return false;
-      return !words || `${t.id} ${t.subject} ${t.customer} ${t.requester} ${t.type}`.toLowerCase().includes(words);
+      return !words || `${t.id} ${t.subject} ${t.customer} ${t.requester} ${t.agent} ${(t.tags || []).join(' ')} ${t.type}`.toLowerCase().includes(words);
     });
   }, [data, show, q]);
 
@@ -115,6 +119,13 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
       <span className="px-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Type</span>
       <button type="button" aria-pressed={!type} className={chip(!type)} onClick={() => setType('')}>All types</button>
       {[...new Set([...(data?.type_options || []), ...(type ? [type] : [])])].map(o => <button key={o} type="button" aria-pressed={type === o} className={chip(type === o)} onClick={() => setType(o)}>{o}</button>)}
+    </div>}
+
+    {data && <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 p-2" role="group" aria-label="Ticket filters">
+      <FilterSelect label="Requester" all="All requesters" value={requester} onChange={setRequester} options={data.requester_options} />
+      <FilterSelect label="Assigned to" all="All agents" value={agent} onChange={setAgent} options={data.agent_options} />
+      <FilterSelect label="Tag" all="All tags" value={tag} onChange={setTag} options={data.tag_options} />
+      {(requester || agent || tag) && <button type="button" className={btn} onClick={() => { setRequester(''); setAgent(''); setTag(''); }}>Clear filters</button>}
     </div>}
 
     {error && <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600">{error}</p>}
@@ -194,7 +205,11 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
         <div className="max-h-[32rem] overflow-auto"><table className="w-full text-sm">
           <thead className="sticky top-0 bg-slate-900 text-left text-[11px] uppercase tracking-wide text-slate-500"><tr><th className="px-4 py-2">Ticket</th>{!customer && <th className="px-3 py-2">Customer</th>}<th className="px-3 py-2">Type</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Priority</th><th className="px-3 py-2">Opened</th><th className="px-3 py-2">Resolved</th><th className="px-4 py-2 text-right">Took / age</th></tr></thead>
           <tbody>{tickets.slice(0, 500).map(x => <tr key={`${x.customer_id}-${x.id}`} className="border-t border-slate-800 hover:bg-slate-800/50">
-            <td className="max-w-[28rem] px-4 py-2"><button type="button" className="block truncate text-left font-medium text-slate-100 hover:text-[#c2410c]" onClick={() => setOpen(x)} title={x.subject}>#{x.id} {x.subject}</button><span className="text-[11px] text-slate-500">{x.requester}</span></td>
+            <td className="max-w-[28rem] px-4 py-2"><button type="button" className="block truncate text-left font-medium text-slate-100 hover:text-[#c2410c]" onClick={() => setOpen(x)} title={x.subject}>#{x.id} {x.subject}</button><span className="flex flex-wrap items-center gap-1 text-[11px] text-slate-500">
+              {x.requester && <button type="button" className="hover:text-[#c2410c]" onClick={() => setRequester(x.requester)} title="Show this requester's tickets">{x.requester}</button>}
+              {x.agent && <><span>→</span><button type="button" className="hover:text-[#c2410c]" onClick={() => setAgent(x.agent)} title="Show tickets assigned to this agent">{x.agent}</button></>}
+              {(x.tags || []).map(g => <button key={g} type="button" onClick={() => setTag(g)} className="rounded-full bg-violet-500/10 px-1.5 text-[10px] font-medium text-violet-600 hover:bg-violet-500/20">#{g}</button>)}
+            </span></td>
             {!customer && <td className="px-3 py-2 text-slate-300">{x.customer}</td>}
             <td className="px-3 py-2">{x.type && x.type !== 'No type' ? <button type="button" onClick={() => setType(x.type)} className="whitespace-nowrap rounded-full bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-600 hover:bg-sky-500/20">{x.type}</button> : <span className="text-[11px] text-slate-500">—</span>}</td>
             <td className="px-3 py-2"><span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${DONE_CODES.includes(x.status_code) ? 'bg-emerald-500/10 text-emerald-600' : 'bg-amber-500/10 text-amber-600'}`}>{x.status}</span></td>
@@ -210,4 +225,19 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
 
     {open && <TicketDialog customerId={open.customer_id} ticketId={open.id} canEdit={canEdit} onClose={() => setOpen(null)} onChanged={load} />}
   </div>;
+}
+
+/** A filter dropdown with ticket counts; keeps the chosen value listed even when the period has none. */
+function FilterSelect({ label, all, value, onChange, options = [] }) {
+  const list = value && !options.some(o => o.value === value) ? [{ value, count: 0 }, ...options] : options;
+  return (
+    <label className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+      {label}
+      <select aria-label={label} value={value} onChange={e => onChange(e.target.value)}
+        className={`max-w-[14rem] rounded-lg border px-2 py-1 text-xs font-normal normal-case tracking-normal ${value ? 'border-[#ea580c] bg-orange-50 text-[#c2410c]' : 'border-slate-700 bg-slate-950 text-slate-100'}`}>
+        <option value="">{all}</option>
+        {list.map(o => <option key={o.value} value={o.value}>{o.value} ({o.count})</option>)}
+      </select>
+    </label>
+  );
 }

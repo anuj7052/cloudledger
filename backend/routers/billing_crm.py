@@ -5,6 +5,7 @@ disk as fallback) and brought up to date incrementally; screens read the
 snapshot instead of calling the CRM every time.
 """
 import asyncio
+import json
 import logging
 import statistics
 from datetime import date, datetime, timedelta, timezone
@@ -60,12 +61,20 @@ async def save_contacts(db, owner, customer_id, data):
     await index_tickets(db, owner, customer_id, data)
 
 
-TICKET_COLUMNS = ('subject', 'status', 'status_code', 'priority', 'priority_code', 'type', 'requester', 'opened_at', 'resolved_at', 'first_response_at', 'updated_at', 'url')
+TICKET_COLUMNS = ('subject', 'status', 'status_code', 'priority', 'priority_code', 'type', 'requester', 'opened_at', 'resolved_at', 'first_response_at', 'updated_at', 'url',
+                  'agent', 'tags')
 
 
 def _ticket_values(owner, customer_id, t, stamp):
-    row = {**t, 'opened_at': t.get('opened_at') or t.get('created_at') or ''}
-    return (owner, customer_id, int(t['id']), *[row.get(c) if c.endswith('_code') else str(row.get(c) or '')[:500] for c in TICKET_COLUMNS], stamp)
+    row = {**t, 'opened_at': t.get('opened_at') or t.get('created_at') or '', 'tags': json.dumps([str(x)[:80] for x in (t.get('tags') or [])][:20])}
+    return (owner, customer_id, int(t['id']), *[row.get(c) if c.endswith('_code') else str(row.get(c) or '')[:2000] for c in TICKET_COLUMNS], stamp)
+
+
+def tags_of(row):
+    try:
+        return [x for x in json.loads(row.get('tags') or '[]') if isinstance(x, str) and x.strip()]
+    except (TypeError, ValueError):
+        return []
 
 
 async def index_tickets(db, owner, customer_id, data):
@@ -348,6 +357,7 @@ def _months(start, end):
 
 
 NO_TYPE = 'No type'
+UNASSIGNED = 'Unassigned'
 
 
 def type_of(row):
@@ -355,7 +365,7 @@ def type_of(row):
     return (row.get('type') or '').strip() or NO_TYPE
 
 
-def ticket_report(rows, names, start, end, today=None):
+def ticket_report(rows, names, start, end, today=None, keep_all=False):
     """Created / resolved counts and times for [start, end] (IST dates), plus open now."""
     today = today or (datetime.now(timezone.utc).replace(tzinfo=None) + IST).date()
     months = {m: {'month': m, 'created': 0, 'resolved': 0} for m in _months(start, end)}
@@ -398,14 +408,15 @@ def ticket_report(rows, names, start, end, today=None):
             age = (today - opened.date()).days if opened and is_open else None
             listed.append({'id': r['ticket_id'], 'customer_id': r['customer_id'], 'customer': names.get(r['customer_id'], ''), 'subject': r['subject'],
                            'status': r['status'], 'status_code': r['status_code'], 'priority': r['priority'], 'priority_code': r['priority_code'], 'type': type_of(r),
-                           'requester': r['requester'], 'opened_at': r['opened_at'], 'resolved_at': r['resolved_at'] if not is_open else '',
+                           'requester': r['requester'], 'agent': r.get('agent') or '', 'tags': tags_of(r), 'opened_at': r['opened_at'], 'resolved_at': r['resolved_at'] if not is_open else '',
                            'resolution_hours': _hours(opened, done) if not is_open else None, 'open_days': age, 'url': r['url'],
                            'in_range': made_in or done_in})
     customers = [{**{k: v for k, v in c.items() if k != 'hours'}, 'avg_resolution_hours': _avg(c['hours'])}
                  for c in per_customer.values() if c['created'] or c['resolved'] or c['open_now']]
     customers.sort(key=lambda c: (-c['created'], -c['resolved'], -c['open_now'], c['name']))
     listed.sort(key=lambda t: t['opened_at'], reverse=True)
-    return {'start': start.isoformat(), 'end': end.isoformat(),
+    extra = {'all_tickets': listed} if keep_all else {}
+    return {**extra,'start': start.isoformat(), 'end': end.isoformat(),
             'totals': {'created': created, 'resolved': resolved, 'open_now': open_now, 'open_from_range': open_in_range,
                        'avg_resolution_hours': _avg(resolution), 'median_resolution_hours': _median(resolution),
                        'avg_first_response_hours': _avg(first_response),
@@ -418,7 +429,9 @@ def ticket_report(rows, names, start, end, today=None):
 
 
 @router.get('/crm/tickets/report')
-async def tickets_report(start: date, end: date, customer_id: str = '', ticket_type: str = Query('', alias='type', max_length=120), user=Depends(get_current_user), db=Depends(get_db)):
+async def tickets_report(start: date, end: date, customer_id: str = '', ticket_type: str = Query('', alias='type', max_length=120),
+                         requester: str = Query('', max_length=200), agent: str = Query('', max_length=200), tag: str = Query('', max_length=120),
+                         user=Depends(get_current_user), db=Depends(get_db)):
     """Ticket counts for a period: created, resolved, open now, resolution times; by month, customer and priority."""
     if end < start:
         raise HTTPException(422, 'The end date is before the start date.')
@@ -438,12 +451,30 @@ async def tickets_report(start: date, end: date, customer_id: str = '', ticket_t
         synced = {r[0]: r[1] for r in await cursor.fetchall()}
     names = {c['id']: c['name'] for c in customers}
     # Every type in the chosen period (for the filter), then the report for the chosen type only.
-    all_types = [t['type'] for t in ticket_report(rows, names, start, end)['types']]
+    base = ticket_report(rows, names, start, end, keep_all=True)
+    all_types = [t['type'] for t in base['types']]
+    # Requesters, agents and tags of the tickets in this period, busiest first, for the filters.
+    def options(values):
+        count = {}
+        for v in values:
+            if v:
+                count[v] = count.get(v, 0) + 1
+        return [{'value': k, 'count': n} for k, n in sorted(count.items(), key=lambda kv: (-kv[1], kv[0].lower()))][:300]
+    in_period = base.pop('all_tickets')
     if ticket_type:
         rows = [r for r in rows if type_of(r) == ticket_type]
+    if requester:
+        rows = [r for r in rows if (r.get('requester') or '') == requester]
+    if agent:
+        rows = [r for r in rows if (r.get('agent') or '') == (agent if agent != UNASSIGNED else '')]
+    if tag:
+        rows = [r for r in rows if tag in tags_of(r)]
     report = ticket_report(rows, names, start, end)
     report['type_options'] = all_types
-    report['type'] = ticket_type
+    report['requester_options'] = options(t['requester'] for t in in_period)
+    report['agent_options'] = options(t['agent'] or UNASSIGNED for t in in_period)
+    report['tag_options'] = options(x for t in in_period for x in t['tags'])
+    report.update({'type': ticket_type, 'requester': requester, 'agent': agent, 'tag': tag})
     linked = [c for c in customers if c['crm_account_id'] and (not customer_id or c['id'] == customer_id)]
     report['sync'] = {'linked': len(linked), 'with_tickets': sum(1 for c in linked if c['id'] in synced),
                       'last_synced': max(synced.values(), default=''), 'running': owner in _manual}
