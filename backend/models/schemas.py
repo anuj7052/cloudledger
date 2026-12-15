@@ -130,9 +130,9 @@ class TeamMember(BaseModel):
 class TeamOverview(BaseModel):
     is_owner: bool
     owner_email: str = ""
-    limit: int
+    limit: Optional[int] = None      # None: no limit on team members
     used: int
-    remaining: int
+    remaining: Optional[int] = None
     accepted: int
     pending: int
     members: List[TeamMember] = []

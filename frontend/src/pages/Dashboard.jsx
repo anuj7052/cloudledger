@@ -7,6 +7,7 @@ import { useAppStore } from '../store/useAppStore';
 import { ErrorState } from '../components/ui';
 import PricingSection from '../components/Cards/PricingSection';
 import { CostStrip } from '../components/Layout/CostNavigation';
+import CostAlertsCard from '../components/Cards/CostAlertsCard';
 import {
   ServiceShare, SpendOverTime, SubscriptionSpend,
 } from '../components/Charts/CostDashboardCharts';
@@ -88,6 +89,8 @@ export default function Dashboard() {
       </header>
 
       <CostStrip />
+
+      <CostAlertsCard />
 
       {costError && <ErrorState title="Could not load costs" message={costError} onRetry={() => loadCosts({ force: true })} />}
 

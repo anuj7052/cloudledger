@@ -525,7 +525,8 @@ export default function Team() {
   if (error) return <ErrorState message={error} onRetry={load} />;
 
   const canManage = team?.is_owner;
-  const full = (team?.remaining ?? 0) <= 0;
+  // No limit unless the server sets one (team.limit is null then).
+  const full = team?.limit ? (team?.remaining ?? 0) <= 0 : false;
 
   return (
     <div className="space-y-5">
@@ -542,14 +543,22 @@ export default function Team() {
           </p>
         </div>
         <div className="text-right">
-          <SeatMeter
-            accepted={team.accepted}
-            pending={team.pending}
-            limit={team.limit}
-          />
-          <p className="mt-1.5 text-xs text-slate-400">
-            {team.remaining} of {team.limit} seats free
-          </p>
+          {team.limit ? (
+            <>
+              <SeatMeter
+                accepted={team.accepted}
+                pending={team.pending}
+                limit={team.limit}
+              />
+              <p className="mt-1.5 text-xs text-slate-400">
+                {team.remaining} of {team.limit} seats free
+              </p>
+            </>
+          ) : (
+            <p className="text-xs text-slate-400">
+              {team.accepted} member{team.accepted === 1 ? '' : 's'}{team.pending ? ` · ${team.pending} invited` : ''} · no limit
+            </p>
+          )}
         </div>
       </header>
 

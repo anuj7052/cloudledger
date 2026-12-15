@@ -14,6 +14,13 @@ function money(amount, currency) {
   return currency === 'INR' ? `₹${n}` : `${currency ? `${currency} ` : ''}${n}`;
 }
 
+function dayLabel(d) {
+  if (d === 'L') return 'Last day';
+  const n = Number(d);
+  const suffix = n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th';
+  return `${n}${suffix}`;
+}
+
 function when(iso) {
   if (!iso) return 'never';
   const d = new Date(iso);
@@ -141,7 +148,7 @@ export default function CostAlerts() {
   if (!data || !form) return <div className="p-6 text-sm text-slate-500">Loading…</div>;
 
   const subs = data.subscriptions;
-  const over = subs.filter(s => s.rule && s.latest_amount > s.rule.limit).length;
+  const over = subs.filter(s => s.latest_limit != null && s.latest_amount > s.latest_limit).length;
   const failed = subs.filter(s => s.error).length;
   const lastSync = subs.reduce((m, s) => (s.synced_at > m ? s.synced_at : m), '');
 
@@ -166,7 +173,7 @@ export default function CostAlerts() {
 
       <p className="text-xs text-slate-500">
         {subs.length} subscriptions stored · last read {when(lastSync)}
-        {over ? <> · <span className="font-semibold text-[#c2410c]">{over} over the limit yesterday</span></> : null}
+        {over ? <> · <span className="font-semibold text-[#c2410c]">{over} over the limit on their latest day</span></> : null}
         {failed ? <> · <span className="text-red-500">{failed} could not be read</span></> : null}
       </p>
 
@@ -215,24 +222,27 @@ export default function CostAlerts() {
           </div>
 
           <div>
-            <p className="mb-2 text-xs font-medium text-slate-400">When to alert</p>
+            <p className="mb-2 text-xs font-medium text-slate-400">When to alert (day-wise, per subscription)</p>
             <div className="space-y-2 rounded-xl bg-slate-800 p-3 text-sm text-slate-300">
-              <p>
-                Alert when a day costs more than the <b>higher</b> of:
-              </p>
               <p className="flex flex-wrap items-center gap-1.5">
-                the average day over the last
-                <NumberBox key={`b${form.baseline_days}`} value={form.baseline_days} min={14} max={90} disabled={!canEdit} onSave={v => save({ baseline_days: v })} /> days
+                <b>Normal day:</b> alert above the daily amount
                 +<NumberBox key={`a${form.avg_pct}`} value={form.avg_pct} min={0} max={1000} disabled={!canEdit} onSave={v => save({ avg_pct: v })} />%
               </p>
               <p className="flex flex-wrap items-center gap-1.5">
-                the highest day in the last
-                <NumberBox key={`s${form.spike_days}`} value={form.spike_days} min={7} max={90} disabled={!canEdit} onSave={v => save({ spike_days: v })} /> days
+                <b>Spike day:</b> a day of the month that spiked in the last 2 months, alert above that spike
                 +<NumberBox key={`p${form.spike_pct}`} value={form.spike_pct} min={0} max={1000} disabled={!canEdit} onSave={v => save({ spike_pct: v })} />%
               </p>
+              <p className="flex flex-wrap items-center gap-1.5">
+                Daily amount = the usual day over the last
+                <NumberBox key={`b${form.baseline_days}`} value={form.baseline_days} min={14} max={90} disabled={!canEdit} onSave={v => save({ baseline_days: v })} /> days
+              </p>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={!!form.new_services} disabled={!canEdit || saving} onChange={e => save({ new_services: e.target.checked })} />
+                Also mail when a new service or resource starts billing
+              </label>
               <p className="text-xs text-slate-500">
-                Example: usual day ₹1,000 → limit ₹1,250. If one day last month was ₹2,000, the limit becomes ₹2,200.
-                Each subscription gets its own limit; you can also set a fixed one below. One mail per subscription per day.
+                Example: usual day ₹1,000 → alert above ₹1,250. If the 1st was ₹2,000 in the last 2 months, on the 1st alert above ₹2,200.
+                You can set a fixed limit per subscription below. One mail per subscription per day.
               </p>
             </div>
           </div>
@@ -261,9 +271,9 @@ export default function CostAlerts() {
                 <tr className="border-b border-slate-800 text-left text-xs text-slate-500">
                   <th className="py-2 pr-2">Alert</th>
                   <th className="py-2 pr-2">Subscription</th>
-                  <th className="py-2 pr-2 text-right">Avg / day</th>
-                  <th className="py-2 pr-2 text-right">Highest day</th>
-                  <th className="py-2 pr-2 text-right">Limit</th>
+                  <th className="py-2 pr-2 text-right">Daily amount<span className="block font-normal">alert above</span></th>
+                  <th className="py-2 pr-2">Spike days<span className="block font-normal">day: spike → alert above</span></th>
+                  <th className="py-2 pr-2 text-right">Today&apos;s limit</th>
                   <th className="py-2 pr-2 text-right">Latest day</th>
                   <th className="py-2 pr-2">Last 14 days</th>
                   <th className="py-2">Fixed limit</th>
@@ -283,7 +293,7 @@ export default function CostAlerts() {
                   </tr>
                   {open[tid] !== false && g.subs.map(s => {
                     const r = s.rule;
-                    const hot = r && s.latest_amount > r.limit;
+                    const hot = s.latest_limit != null && s.latest_amount > s.latest_limit;
                     const key = `${s.tenant_id}/${s.subscription_id}`;
                     return (
                       <tr key={key} className="border-b border-slate-800/70 align-middle">
@@ -293,17 +303,28 @@ export default function CostAlerts() {
                         <td className="py-2 pr-2">
                           <p className="text-white">{s.subscription_name}</p>
                           <p className="font-mono text-[11px] text-slate-500">{s.subscription_id}</p>
+                          {s.billing && (s.billing.customer || s.billing.workload) && (
+                            <p className="text-[11px] text-sky-700">Billing: {[s.billing.customer, s.billing.workload].filter(Boolean).join(' · ')}</p>
+                          )}
                           {s.error && <p className="text-[11px] text-red-500">{s.error}</p>}
                         </td>
-                        <td className="py-2 pr-2 text-right tabular-nums">{r ? money(r.avg, s.currency) : '—'}</td>
-                        <td className="py-2 pr-2 text-right tabular-nums">{r ? money(r.max, s.currency) : '—'}</td>
-                        <td className="py-2 pr-2 text-right tabular-nums font-medium" title={r ? (r.fixed ? 'Fixed limit' : `Higher of ${money(r.by_avg, s.currency)} (average) and ${money(r.by_spike, s.currency)} (highest day)`) : `Needs at least 14 days of data (${s.days_stored} stored)`}>
-                          {r ? money(r.limit, s.currency) : <span className="text-xs text-slate-500">learning</span>}
+                        <td className="py-2 pr-2 text-right tabular-nums">
+                          {r ? <>{money(r.normal, s.currency)}<span className="block text-[11px] text-[#c2410c]">alert &gt; {money(r.normal_limit, s.currency)}</span></> : <span className="text-xs text-slate-500">learning ({s.days_stored} of 14 days)</span>}
+                        </td>
+                        <td className="py-2 pr-2 text-xs">
+                          {r?.spike_days?.length ? r.spike_days.map(sp => (
+                            <span key={sp.day_of_month} className="mb-0.5 mr-1 inline-block rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-700" title={`Spiked on ${sp.dates.join(', ')}`}>
+                              {dayLabel(sp.day_of_month)}: {money(sp.amount, s.currency)} → {money(sp.limit, s.currency)}
+                            </span>
+                          )) : <span className="text-slate-500">{r ? 'none' : '—'}</span>}
+                        </td>
+                        <td className="py-2 pr-2 text-right tabular-nums font-medium" title={r ? (r.fixed ? 'Fixed limit' : r.spike_day ? 'Today is a spike day' : 'Normal day') : ''}>
+                          {r ? <>{money(r.limit, s.currency)}<span className="block text-[11px] font-normal text-slate-500">{r.fixed ? 'fixed' : r.spike_day ? 'spike day' : 'normal day'}</span></> : '—'}
                         </td>
                         <td className={`py-2 pr-2 text-right tabular-nums ${hot ? 'font-semibold text-[#c2410c]' : ''}`}>
                           {s.latest_day ? <>{money(s.latest_amount, s.currency)}<br /><span className="text-[11px] font-normal text-slate-500">{s.latest_day}</span></> : '—'}
                         </td>
-                        <td className="py-2 pr-2"><Spark recent={s.recent} limit={r?.limit} /></td>
+                        <td className="py-2 pr-2"><Spark recent={s.recent} limit={r?.normal_limit} /></td>
                         <td className="py-2">
                           <input type="number" min="0" placeholder="auto" disabled={!canEdit}
                             value={limits[key] ?? (s.fixed_limit ?? '')}
@@ -322,6 +343,30 @@ export default function CostAlerts() {
             </tbody>
           </table>
         </div>
+      </section>
+
+      {/* New services */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
+        <h2 className="mb-3 text-sm font-semibold text-white">New services started billing</h2>
+        {!data.new_services?.length ? <p className="text-sm text-slate-500">None yet.</p> : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead><tr className="border-b border-slate-800 text-left text-xs text-slate-500"><th className="py-2 pr-2">First day</th><th className="py-2 pr-2">Tenant / subscription</th><th className="py-2 pr-2">Resource</th><th className="py-2 pr-2">Service</th><th className="py-2 pr-2 text-right">Cost that day</th><th className="py-2">Mail</th></tr></thead>
+              <tbody>
+                {data.new_services.map(n => (
+                  <tr key={n.id} className="border-b border-slate-800/70">
+                    <td className="py-1.5 pr-2">{n.day}</td>
+                    <td className="py-1.5 pr-2 text-slate-300">{n.tenant_name} / {n.subscription_name}</td>
+                    <td className="py-1.5 pr-2 text-white" title={n.resource_id}>{n.resource_id.split('/').pop()}</td>
+                    <td className="py-1.5 pr-2 text-slate-400">{n.service}</td>
+                    <td className="py-1.5 pr-2 text-right tabular-nums">{money(n.amount, n.currency)}</td>
+                    <td className={`py-1.5 text-xs ${n.error ? 'text-red-500' : 'text-emerald-600'}`}>{n.error || (n.sent_to ? `Mailed to ${n.sent_to}` : '')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       {/* History */}

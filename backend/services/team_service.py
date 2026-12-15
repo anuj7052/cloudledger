@@ -21,7 +21,15 @@ Two rules do the real work here:
 """
 import aiosqlite
 
-MAX_TEAM_MEMBERS = 5
+# No cap by default: a workspace owner may add as many people as they need.
+# TEAM_MEMBER_LIMIT in the app settings sets one (0 = no limit). Read through
+# member_limit() so tests and settings can change it.
+MAX_TEAM_MEMBERS = 0
+
+
+def member_limit() -> int:
+    from core.config import settings
+    return int(getattr(settings, "TEAM_MEMBER_LIMIT", 0) or MAX_TEAM_MEMBERS or 0)
 
 STATUS_PENDING = "pending"
 STATUS_ACCEPTED = "accepted"
@@ -92,12 +100,13 @@ async def seat_usage(db: aiosqlite.Connection, owner_id: int) -> dict:
         pending = (await cursor.fetchone())[0]
 
     used = accepted + pending
+    cap = member_limit()
     return {
-        "limit": MAX_TEAM_MEMBERS,
+        "limit": cap or None,          # None: no limit
         "accepted": accepted,
         "pending": pending,
         "used": used,
-        "remaining": max(0, MAX_TEAM_MEMBERS - used),
+        "remaining": max(0, cap - used) if cap else None,
     }
 
 
@@ -241,11 +250,11 @@ async def invite(
         raise TeamError(409, "That person has already been invited.")
 
     usage = await seat_usage(db, owner["id"])
-    if usage["remaining"] <= 0:
+    if usage["limit"] and usage["remaining"] <= 0:
         raise TeamError(
             409,
-            f"This workspace is limited to {MAX_TEAM_MEMBERS} team members and "
-            f"all {MAX_TEAM_MEMBERS} seats are taken. Remove someone first.",
+            f"This workspace is limited to {usage['limit']} team members and "
+            f"all {usage['limit']} seats are taken. Remove someone first.",
         )
 
     if existing is not None:
@@ -396,7 +405,7 @@ async def accept_pending_invitation(
         return None
 
     usage = await seat_usage(db, invitation["owner_id"])
-    if usage["accepted"] >= MAX_TEAM_MEMBERS:
+    if usage["limit"] and usage["accepted"] >= usage["limit"]:
         return None
 
     await db.execute(

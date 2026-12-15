@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 
 class SettingsBody(BaseModel):
     enabled: Optional[bool] = None
+    new_services: Optional[bool] = None
     recipients: Optional[List[str]] = None
     avg_pct: Optional[float] = None
     spike_pct: Optional[float] = None
@@ -46,7 +47,12 @@ async def get_alerts(user=Depends(get_current_user), db: aiosqlite.Connection = 
                           'currency,top,sent_to,sent_at,error,created_at FROM cost_alert_events WHERE owner_id=? ORDER BY day DESC, id DESC LIMIT 100',
                           (owner,)) as cursor:
         events = [dict(r) for r in await cursor.fetchall()]
+    async with db.execute('SELECT id,tenant_id,subscription_id,tenant_name,subscription_name,resource_id,service,day,amount,currency,'
+                          'sent_to,sent_at,error FROM cost_new_resources WHERE owner_id=? ORDER BY day DESC, id DESC LIMIT 100',
+                          (owner,)) as cursor:
+        new_services = [dict(r) for r in await cursor.fetchall()]
     return {
+        'new_services': new_services,
         'settings': await cost_alerts.get_settings(db, owner),
         'subscriptions': await cost_alerts.overview(db, owner),
         'events': events,
@@ -54,6 +60,24 @@ async def get_alerts(user=Depends(get_current_user), db: aiosqlite.Connection = 
         'running': owner in cost_alerts._running,
         'sync_hours': max(1, int(settings.COST_SYNC_HOURS or 6)),
     }
+
+
+@router.get('/summary')
+async def summary(user=Depends(get_current_user), db: aiosqlite.Connection = Depends(get_db)):
+    """Alerts in the last 7 days, for the dashboard. Stored data only."""
+    from datetime import date, timedelta
+    owner = user['account_id']
+    await cost_alerts.ensure(db)
+    since = (date.today() - timedelta(days=7)).isoformat()
+    async with db.execute('SELECT tenant_name, subscription_name, day, amount, threshold, currency FROM cost_alert_events '
+                          'WHERE owner_id=? AND day>=? ORDER BY day DESC, amount DESC', (owner, since)) as cursor:
+        spikes = [dict(r) for r in await cursor.fetchall()]
+    async with db.execute('SELECT tenant_name, subscription_name, resource_id, service, day, amount, currency FROM cost_new_resources '
+                          'WHERE owner_id=? AND day>=? ORDER BY day DESC, amount DESC', (owner, since)) as cursor:
+        fresh = [dict(r) for r in await cursor.fetchall()]
+    async with db.execute('SELECT COUNT(*) FROM cost_sync WHERE owner_id=?', (owner,)) as cursor:
+        tracked = (await cursor.fetchone())[0]
+    return {'spikes': spikes[:10], 'spike_count': len(spikes), 'new_services': fresh[:10], 'new_count': len(fresh), 'tracked': tracked}
 
 
 @router.put('/settings', dependencies=[Depends(require_workspace_admin)])

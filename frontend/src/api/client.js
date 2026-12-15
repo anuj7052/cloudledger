@@ -1368,6 +1368,7 @@ export const fetchResizeOptions = (body) =>
 // Services activated inside a billing subscription, with PO/BOQ, proof files and notes.
 export const getEstateCosts = () => api.get('/estate/costs').then(r => r.data);
 export const getCostAlerts = () => api.get('/cost-alerts').then(r => r.data);
+export const getCostAlertSummary = () => api.get('/cost-alerts/summary').then(r => r.data);
 export const saveCostAlertSettings = (body) => api.put('/cost-alerts/settings', body).then(r => r.data);
 export const saveCostAlertSubscription = (tenantId, subscriptionId, body) =>
   api.put(`/cost-alerts/subscriptions/${encodeURIComponent(tenantId)}/${encodeURIComponent(subscriptionId)}`, body).then(r => r.data);

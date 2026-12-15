@@ -182,6 +182,24 @@ async def test_a_rejected_redemption_leaves_the_invitation_open(db):
 
 
 # ── The seat limit ─────────────────────────────────────────────────────────
+# There is no limit by default; these tests set one (TEAM_MEMBER_LIMIT) to
+# prove the cap still holds when an operator chooses to have one.
+
+
+@pytest.fixture(autouse=True)
+def five_seats(monkeypatch):
+    monkeypatch.setattr(team_service, "MAX_TEAM_MEMBERS", 5)
+
+
+@pytest.mark.asyncio
+async def test_no_limit_by_default(db, monkeypatch):
+    monkeypatch.setattr(team_service, "MAX_TEAM_MEMBERS", 0)
+    owner = await make_owner(db)
+    for i in range(12):
+        await team_service.invite(db, owner, f"person{i}@corp.com")
+    usage = await team_service.seat_usage(db, owner["id"])
+    assert usage["limit"] is None and usage["remaining"] is None and usage["used"] == 12
+
 
 @pytest.mark.asyncio
 async def test_five_people_can_be_invited_and_a_sixth_cannot(db):

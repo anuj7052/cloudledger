@@ -16,23 +16,33 @@ def flat(value, days=60, end=TODAY):
     return {(end - timedelta(days=i)).isoformat(): value for i in range(1, days + 1)}
 
 
-def test_limit_is_average_plus_25_percent():
+def test_normal_day_limit_is_daily_amount_plus_25_percent():
     info = cost_alerts.limit_for(flat(1000), TODAY.isoformat(), CFG)
-    assert info['avg'] == 1000 and info['by_avg'] == 1250 and info['limit'] == 1250
+    assert info['normal'] == 1000 and info['limit'] == 1250 and not info['spike_day'] and info['spike_days'] == []
 
 
-def test_spike_last_month_raises_the_limit_to_spike_plus_10_percent():
+def test_same_day_spike_in_last_two_months_sets_that_days_limit():
+    days = flat(1000, days=80)
+    days['2026-11-01'] = 2000
+    days['2026-10-01'] = 1800
+    info = cost_alerts.limit_for(days, '2026-12-01', CFG)
+    assert info['spike_day'] and info['spike_amount'] == 2000 and info['limit'] == 2200
+    assert info['spike_days'] == [{'day_of_month': 1, 'amount': 2000.0, 'dates': ['2026-10-01', '2026-11-01'], 'limit': 2200.0}]
+    # any other day keeps the normal limit
+    assert cost_alerts.limit_for(days, '2026-12-02', CFG)['limit'] == 1250
+
+
+def test_month_end_spikes_match_the_last_day_of_other_months():
+    days = flat(1000, days=70, end=date(2026, 12, 31))
+    days['2026-11-30'] = 3000
+    info = cost_alerts.limit_for(days, '2026-12-31', CFG)
+    assert info['spike_day'] and info['limit'] == 3300
+
+
+def test_one_big_day_does_not_raise_the_daily_amount():
     days = flat(1000)
-    days[(TODAY - timedelta(days=12)).isoformat()] = 2000
-    info = cost_alerts.limit_for(days, TODAY.isoformat(), CFG)
-    assert info['max'] == 2000 and info['limit'] == 2200
-
-
-def test_spike_older_than_a_month_counts_only_in_the_average():
-    days = flat(1000)
-    days[(TODAY - timedelta(days=45)).isoformat()] = 2000
-    info = cost_alerts.limit_for(days, TODAY.isoformat(), CFG)
-    assert info['max'] == 1000 and info['limit'] == pytest.approx(1270.83, abs=0.01)
+    days[(TODAY - timedelta(days=5)).isoformat()] = 9000
+    assert cost_alerts.limit_for(days, TODAY.isoformat(), CFG)['normal'] == 1000
 
 
 def test_too_little_history_gives_no_limit_unless_fixed():
@@ -58,7 +68,7 @@ async def test_breach_alerts_once_and_mails(isolated_db, two_customers, monkeypa
     owner = two_customers['alice']['id']
     days = flat(1000, days=63)
     days[(TODAY - timedelta(days=1)).isoformat()] = 1300   # over 1250
-    days[(TODAY - timedelta(days=3)).isoformat()] = 1100   # under (and raises the spike limit to 1210, still below 1250)
+    days[(TODAY - timedelta(days=3)).isoformat()] = 1100   # under 1250
     await seed(isolated_db, owner, days)
     await cost_alerts.save_settings(isolated_db, owner, {'recipients': ['ops@x.com']})
     sent = []
@@ -75,7 +85,7 @@ async def test_breach_alerts_once_and_mails(isolated_db, two_customers, monkeypa
     assert len(sent) == 1
     async with isolated_db.execute('SELECT sent_to, error, threshold FROM cost_alert_events') as c:
         row = await c.fetchone()
-    assert row['sent_to'] == 'ops@x.com' and row['error'] == '' and row['threshold'] == 1252.08  # (59 x 1000 + 1100) / 60 x 1.25
+    assert row['sent_to'] == 'ops@x.com' and row['error'] == '' and row['threshold'] == 1250
 
 
 async def test_disabled_subscription_and_missing_recipients(isolated_db, two_customers, monkeypatch):
@@ -128,3 +138,33 @@ async def test_monthly_refresh_runs_once_a_day(isolated_db, two_customers):
     await isolated_db.execute("INSERT INTO billing_estate_sync(owner_id,tenant_id,tenant_name,synced_at) VALUES(?,?,?,?)",
                               (owner, 't1', 'A', cost_alerts.now_iso()))
     assert not await cost_alerts._monthly_due(isolated_db, owner, 't1')
+
+
+
+async def test_new_service_is_mailed_once_and_noted(isolated_db, two_customers, monkeypatch):
+    owner = two_customers['alice']['id']
+    await seed(isolated_db, owner, flat(1000, days=63))
+    day = (TODAY - timedelta(days=1)).isoformat()
+    await isolated_db.execute("INSERT INTO cost_daily(owner_id,tenant_id,subscription_id,day,resource_id,service,amount,currency) VALUES(?,?,?,?,?,?,?,?)",
+                              (owner, 't1', 's1', day, '/subscriptions/s1/providers/x/new-sql', 'SQL Database', 40, 'INR'))
+    await isolated_db.commit()
+    await cost_alerts.save_settings(isolated_db, owner, {'recipients': ['ops@x.com']})
+    sent = []
+
+    async def sender(o):
+        return ('conn', 'alerts@x.com')
+    monkeypatch.setattr(workspace_config, 'mail_sender', sender)
+    monkeypatch.setattr(cost_alerts, '_send', lambda s, to, subj, body: sent.append((subj, body)))
+    assert await cost_alerts.check_owner(isolated_db, owner, today=TODAY) == 1
+    assert 'new service' in sent[0][0] and 'new-sql' in sent[0][1]
+    assert await cost_alerts.check_owner(isolated_db, owner, today=TODAY) == 0
+    async with isolated_db.execute("SELECT body, color FROM cost_notes WHERE source='alert'") as c:
+        notes = await c.fetchall()
+    assert len(notes) == 1 and 'new-sql' in notes[0]['body'] and notes[0]['color'] == 'blue'
+
+
+def test_auth_error_explains_without_secrets():
+    class ClientAuthenticationError(Exception):
+        pass
+    msg = cost_alerts.mail_error(ClientAuthenticationError('endpoint=https://x;accesskey=SECRET'))
+    assert 'disabled subscription' in msg and 'SECRET' not in msg
