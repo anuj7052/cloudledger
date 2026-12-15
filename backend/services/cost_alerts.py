@@ -413,6 +413,8 @@ async def overview(db, owner, today=None):
     async with db.execute('SELECT tenant_id, subscription_id, enabled, fixed_limit FROM cost_alert_subs WHERE owner_id=?', (owner,)) as cursor:
         rules = {(r['tenant_id'], r['subscription_id']): dict(r) for r in await cursor.fetchall()}
     names = await billing_names(db, owner)
+    async with db.execute('SELECT tenant_id, subscription_id, day FROM cost_alert_events WHERE owner_id=?', (owner,)) as cursor:
+        alerted = {(r['tenant_id'], r['subscription_id'], r['day']) for r in await cursor.fetchall()}
     out = []
     for s in subs:
         days, currency = await series(db, owner, s['tenant_id'], s['subscription_id'])
@@ -421,10 +423,17 @@ async def overview(db, owner, today=None):
         info = limit_for(days, today.isoformat(), cfg, rule['fixed_limit']) if days else None
         latest_info = limit_for(days, latest, cfg, rule['fixed_limit']) if latest else None
         recent = [{'day': k, 'amount': round(days[k], 2)} for k in sorted(days)[-14:]]
+        # Last 60 days with each day's own limit, for the chart.
+        history = []
+        for k in sorted(days)[-60:]:
+            lim = limit_for(days, k, cfg, rule['fixed_limit'])
+            history.append({'day': k, 'amount': round(days[k], 2), 'limit': lim['limit'] if lim else None,
+                            'spike_day': bool(lim and lim['spike_day']),
+                            'alert': (s['tenant_id'], s['subscription_id'], k) in alerted})
         out.append({**s, 'currency': currency, 'enabled': bool(rule['enabled']), 'fixed_limit': rule['fixed_limit'],
                     'days_stored': len(days), 'latest_day': latest, 'latest_amount': round(days.get(latest, 0), 2),
                     'latest_limit': latest_info['limit'] if latest_info else None,
-                    'rule': info, 'recent': recent, 'billing': names.get((s['tenant_id'], s['subscription_id']))})
+                    'rule': info, 'recent': recent, 'history': history, 'billing': names.get((s['tenant_id'], s['subscription_id']))})
     return out
 
 

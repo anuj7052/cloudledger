@@ -5,6 +5,7 @@ import {
   getCostAlerts, refreshCostAlerts, saveCostAlertSettings, saveCostAlertSubscription, sendCostAlertTest,
 } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
+import CostAlertsDashboard from '../components/Cards/CostAlertsDashboard';
 
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
@@ -153,7 +154,7 @@ export default function CostAlerts() {
   const lastSync = subs.reduce((m, s) => (s.synced_at > m ? s.synced_at : m), '');
 
   return (
-    <div className="mx-auto max-w-screen-xl space-y-5 p-4 sm:p-6">
+    <div className="mx-auto max-w-screen-2xl space-y-6 p-4 sm:p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-bold text-white"><BellRing className="h-6 w-6 text-[#ea580c]" /> Cost alerts</h1>
@@ -176,6 +177,8 @@ export default function CostAlerts() {
         {over ? <> · <span className="font-semibold text-[#c2410c]">{over} over the limit on their latest day</span></> : null}
         {failed ? <> · <span className="text-red-500">{failed} could not be read</span></> : null}
       </p>
+
+      <CostAlertsDashboard data={data} />
 
       {/* Setup */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
