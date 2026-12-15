@@ -320,3 +320,78 @@ async def test_ticket_report_filters_by_requester_agent_and_tag(db):  # noqa: F8
     assert [t['id'] for t in (await report(tag='azure', agent='Sam'))['tickets']] == [3]
     # the filter lists stay complete while a filter is on
     assert len((await report(tag='billing'))['tag_options']) == 3
+
+
+class _WalkFD:
+    """Freshdesk with 30,250 tickets, serving 300 pages per query like the real one."""
+    def __init__(self, total=30250, step=1):
+        from datetime import datetime, timedelta
+        base = datetime(2026, 5, 1)
+        self.tickets = [{'id': i, 'status': 2, 'priority': 1, 'subject': f'T{i}', 'company_id': 9 if i % 2 else 8,
+                         'created_at': '2026-05-01T00:00:00Z', 'updated_at': (base + timedelta(seconds=i * step)).strftime('%Y-%m-%dT%H:%M:%SZ')}
+                        for i in range(1, total + 1)]
+        self.calls = 0
+
+    async def call(self, method, path, params=None):
+        self.calls += 1
+        if path != '/tickets':
+            return []
+        assert params['page'] <= crm.MAX_TICKET_PAGES
+        rows = [t for t in self.tickets if t['updated_at'] >= params['updated_since']]
+        start = (params['page'] - 1) * 100
+        return rows[start:start + 100]
+
+
+@pytest.mark.asyncio
+async def test_walk_reads_past_freshdesks_30000_ticket_limit():
+    fd = crm.Freshdesk.__new__(crm.Freshdesk)
+    fake_fd = _WalkFD()
+    fd.call, fd.host = fake_fd.call, 'https://x.freshdesk.com'
+    seen = set()
+    async for rows in fd.walk({}):
+        seen.update(t['id'] for t in rows)
+    assert len(seen) == 30250
+
+
+@pytest.mark.asyncio
+async def test_workspace_read_stores_tickets_of_unlinked_companies(db, monkeypatch):  # noqa: F811
+    from datetime import date
+    fake_fd = _WalkFD(total=250, step=60)
+
+    class FD:
+        def __init__(self, c):
+            self.host = 'https://x.freshdesk.com'
+        call = fake_fd.call
+        walk = crm.Freshdesk.walk
+
+        async def agents(self):
+            return {}
+
+        async def companies(self):
+            return {8: 'Zenith Labs', 9: 'Acme'}
+
+        async def close(self):
+            pass
+
+    async def creds(owner):
+        return crm.Creds(fd_domain='x.freshdesk.com', fd_key='k')
+    monkeypatch.setattr(crm, 'creds', creds)
+    monkeypatch.setattr(crm, 'Freshdesk', FD)
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme'), USER, db)
+    await db.execute("UPDATE billing_customers SET crm_account_id='77' WHERE id=?", (c['id'],))
+    await db.commit()
+
+    async def snapshot(owner, cid):
+        return {'company_ids': [9]}
+    monkeypatch.setattr(crm, 'read_snapshot', snapshot)
+    assert await routes.sync_workspace_tickets(db, 1) == 250
+    async with db.execute("SELECT COUNT(*), MIN(company) FROM billing_crm_tickets WHERE owner_id=1 AND customer_id=''") as cur:
+        n, company = await cur.fetchone()
+    assert n == 125 and company == 'Zenith Labs'   # Acme's (company 9) are left to Acme's own sync
+    report = await routes.tickets_report(date(2026, 4, 1), date(2026, 6, 30), customer_id=routes.UNLINKED, ticket_type='', requester='', agent='', tag='', user=USER, db=db)
+    assert report['totals']['created'] == 125 and report['tickets'][0]['customer'] == 'Zenith Labs'
+    assert report['sync']['stored'] == 125 and report['sync']['all_read']
+    # the next run reads only changes
+    fake_fd.calls = 0
+    await routes.sync_workspace_tickets(db, 1)
+    assert fake_fd.calls == 1  # only the last 10 minutes are read again

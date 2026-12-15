@@ -62,7 +62,7 @@ async def save_contacts(db, owner, customer_id, data):
 
 
 TICKET_COLUMNS = ('subject', 'status', 'status_code', 'priority', 'priority_code', 'type', 'requester', 'opened_at', 'resolved_at', 'first_response_at', 'updated_at', 'url',
-                  'agent', 'tags')
+                  'agent', 'tags', 'company')
 
 
 def _ticket_values(owner, customer_id, t, stamp):
@@ -406,7 +406,7 @@ def ticket_report(rows, names, start, end, today=None, keep_all=False):
                 within_24h += h <= 24
         if made_in or done_in or is_open:
             age = (today - opened.date()).days if opened and is_open else None
-            listed.append({'id': r['ticket_id'], 'customer_id': r['customer_id'], 'customer': names.get(r['customer_id'], ''), 'subject': r['subject'],
+            listed.append({'id': r['ticket_id'], 'customer_id': r['customer_id'], 'customer': (r.get('company') or names.get('', '')) if not r['customer_id'] else names.get(r['customer_id'], ''), 'company': r.get('company') or '', 'subject': r['subject'],
                            'status': r['status'], 'status_code': r['status_code'], 'priority': r['priority'], 'priority_code': r['priority_code'], 'type': type_of(r),
                            'requester': r['requester'], 'agent': r.get('agent') or '', 'tags': tags_of(r), 'opened_at': r['opened_at'], 'resolved_at': r['resolved_at'] if not is_open else '',
                            'resolution_hours': _hours(opened, done) if not is_open else None, 'open_days': age, 'url': r['url'],
@@ -440,16 +440,24 @@ async def tickets_report(start: date, end: date, customer_id: str = '', ticket_t
     owner = user['account_id']
     args = [owner]
     sql = 'SELECT * FROM billing_crm_tickets WHERE owner_id=?'
-    if customer_id:
+    if customer_id == UNLINKED:
+        sql += " AND customer_id=''"
+    elif customer_id:
         await ledger.get_entity(db, owner, 'customer', customer_id)
         sql, args = sql + ' AND customer_id=?', args + [customer_id]
     async with db.execute(sql, args) as cursor:
-        rows = [dict(r) for r in await cursor.fetchall()]
+        found = [dict(r) for r in await cursor.fetchall()]
+    # One row per ticket: a customer's copy wins over the not-linked one.
+    by_id = {}
+    for r in sorted(found, key=lambda r: r['customer_id'] != ''):
+        by_id.setdefault(r['ticket_id'], r)
+    rows = list(by_id.values())
     async with db.execute("SELECT id, name, crm_account_id FROM billing_customers WHERE owner_id=?", (owner,)) as cursor:
         customers = [dict(r) for r in await cursor.fetchall()]
     async with db.execute('SELECT customer_id, MAX(synced_at) AS synced FROM billing_crm_tickets WHERE owner_id=? GROUP BY customer_id', (owner,)) as cursor:
         synced = {r[0]: r[1] for r in await cursor.fetchall()}
     names = {c['id']: c['name'] for c in customers}
+    names[''] = UNLINKED_NAME
     # Every type in the chosen period (for the filter), then the report for the chosen type only.
     base = ticket_report(rows, names, start, end, keep_all=True)
     all_types = [t['type'] for t in base['types']]
@@ -476,8 +484,13 @@ async def tickets_report(start: date, end: date, customer_id: str = '', ticket_t
     report['tag_options'] = options(x for t in in_period for x in t['tags'])
     report.update({'type': ticket_type, 'requester': requester, 'agent': agent, 'tag': tag})
     linked = [c for c in customers if c['crm_account_id'] and (not customer_id or c['id'] == customer_id)]
+    async with db.execute('SELECT COUNT(DISTINCT ticket_id) FROM billing_crm_tickets WHERE owner_id=?', (owner,)) as cursor:
+        stored = (await cursor.fetchone())[0]
+    async with db.execute('SELECT synced_until, complete, error FROM billing_crm_ticket_sync WHERE owner_id=?', (owner,)) as cursor:
+        ws = await cursor.fetchone()
     report['sync'] = {'linked': len(linked), 'with_tickets': sum(1 for c in linked if c['id'] in synced),
-                      'last_synced': max(synced.values(), default=''), 'running': owner in _manual}
+                      'last_synced': max(synced.values(), default=''), 'running': owner in _manual or owner in _ws_running,
+                      'stored': stored, 'all_read': bool(ws and ws[1]), 'read_until': ws[0] if ws else '', 'error': ws[2] if ws else ''}
     return report
 
 
@@ -506,7 +519,81 @@ async def sync_all(db_path, owner=None, full=False):
             except Exception:
                 log.exception('crm sync failed', extra={'customer': customer['id']})
             await asyncio.sleep(1)
+        owners = [owner] if owner is not None else sorted(ready)
+        for o in owners:
+            try:
+                await sync_workspace_tickets(db, o)
+            except Exception:
+                log.exception('workspace ticket sync failed', extra={'owner': o})
     return done
+
+
+UNLINKED = '__unlinked__'
+UNLINKED_NAME = 'Not linked to a customer'
+_ws_running = set()
+
+
+async def sync_workspace_tickets(db, owner):
+    """Every Freshdesk ticket of the workspace, not only linked customers'.
+
+    Tickets of a company linked to a billing customer are kept by that customer's sync;
+    all others are stored under customer '' (not linked). The first read walks the whole
+    history oldest-first and saves its place after every page, so a stop resumes; after
+    that only changed tickets are read."""
+    if owner in _ws_running:
+        return 0
+    c = await crm.creds(owner)
+    if not c.fd_ok:
+        return 0
+    _ws_running.add(owner)
+    try:
+        async with db.execute('SELECT synced_until FROM billing_crm_ticket_sync WHERE owner_id=?', (owner,)) as cursor:
+            row = await cursor.fetchone()
+        since = crm._minus(row[0], 10) if row and row[0] else None
+        linked = {}
+        async with db.execute("SELECT id FROM billing_customers WHERE owner_id=? AND crm_account_id<>''", (owner,)) as cursor:
+            for (cid,) in await cursor.fetchall():
+                try:
+                    snap = await crm.read_snapshot(owner, cid)
+                except Exception:  # noqa: BLE001
+                    snap = None
+                for company in (snap or {}).get('company_ids') or []:
+                    linked[company] = cid
+        fd = crm.Freshdesk(c)
+        count = 0
+        try:
+            agents, companies = await fd.agents(), await fd.companies()
+            stamp = crm._now()
+            marks = ','.join('?' * (len(TICKET_COLUMNS) + 4))
+            async for rows in fd.walk({}, since):
+                keep, moved = [], []
+                for t in rows:
+                    t['agent'] = agents.get(t.get('responder_id'), '') if t.get('responder_id') else ''
+                    t['company'] = companies.get(t.get('company_id'), '')
+                    (moved if t.get('company_id') in linked else keep).append(t)
+                if moved:
+                    await db.executemany("DELETE FROM billing_crm_tickets WHERE owner_id=? AND customer_id='' AND ticket_id=?",
+                                         [(owner, int(t['id'])) for t in moved])
+                await db.executemany(f"INSERT OR REPLACE INTO billing_crm_tickets(owner_id,customer_id,ticket_id,{','.join(TICKET_COLUMNS)},synced_at) VALUES({marks})",
+                                     [_ticket_values(owner, '', t, stamp) for t in keep])
+                last = max((t.get('updated_at') or '' for t in rows), default='')
+                await db.execute('INSERT INTO billing_crm_ticket_sync(owner_id,synced_until,synced_at,error) VALUES(?,?,?,?) '
+                                 "ON CONFLICT(owner_id) DO UPDATE SET synced_until=MAX(billing_crm_ticket_sync.synced_until, excluded.synced_until), synced_at=excluded.synced_at, error=''",
+                                 (owner, last, crm._now(), ''))
+                await db.commit()
+                count += len(rows)
+            await db.execute('INSERT INTO billing_crm_ticket_sync(owner_id,synced_at,complete) VALUES(?,?,1) '
+                             'ON CONFLICT(owner_id) DO UPDATE SET synced_at=excluded.synced_at, complete=1', (owner, crm._now()))
+            await db.commit()
+        except HTTPException as e:
+            await db.execute('INSERT INTO billing_crm_ticket_sync(owner_id,error) VALUES(?,?) ON CONFLICT(owner_id) DO UPDATE SET error=excluded.error',
+                             (owner, str(e.detail)[:300]))
+            await db.commit()
+        finally:
+            await fd.close()
+        return count
+    finally:
+        _ws_running.discard(owner)
 
 
 _manual = set()

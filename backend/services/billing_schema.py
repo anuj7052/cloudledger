@@ -195,6 +195,11 @@ SCHEMAS = {
         synced_at TEXT NOT NULL DEFAULT '',
         PRIMARY KEY(owner_id, customer_id, ticket_id)
     )""",
+    # Workspace-wide Freshdesk ticket read: where it stopped, so it resumes and then reads only changes.
+    "billing_crm_ticket_sync": """CREATE TABLE IF NOT EXISTS billing_crm_ticket_sync (
+        owner_id INTEGER PRIMARY KEY, synced_until TEXT NOT NULL DEFAULT '', synced_at TEXT NOT NULL DEFAULT '',
+        complete INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT ''
+    )""",
     # The workspace's own connections (storage SAS, CRM / OCR / mail keys), encrypted.
     "billing_workspace_settings": """CREATE TABLE IF NOT EXISTS billing_workspace_settings (
         owner_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -231,7 +236,7 @@ MIGRATIONS = {
     "billing_mail_items": {"folder": "TEXT NOT NULL DEFAULT 'inbox'", "folder_from": "TEXT NOT NULL DEFAULT ''"},
     "billing_changes": {"reason": "TEXT NOT NULL DEFAULT ''"},
     # Ticket filters: assigned agent and tags (JSON list).
-    "billing_crm_tickets": {"agent": "TEXT NOT NULL DEFAULT ''", "tags": "TEXT NOT NULL DEFAULT '[]'"},
+    "billing_crm_tickets": {"agent": "TEXT NOT NULL DEFAULT ''", "tags": "TEXT NOT NULL DEFAULT '[]'", "company": "TEXT NOT NULL DEFAULT ''"},
     "billing_ledger": {"distributor": "TEXT NOT NULL DEFAULT ''", "distributor_invoice": "TEXT NOT NULL DEFAULT ''", "billing_type": "TEXT NOT NULL DEFAULT 'Azure usage'", "received_amount": "TEXT", "received_on": "TEXT NOT NULL DEFAULT ''", "cost_scope": "TEXT NOT NULL DEFAULT 'subscription'", "proof_documents": "TEXT NOT NULL DEFAULT '[]'"},
     "billing_workloads": {"owner": "TEXT NOT NULL DEFAULT ''"},
     "billing_extra_charges": {"distributor": "TEXT NOT NULL DEFAULT ''", "distributor_amount": "TEXT", "distributor_invoice": "TEXT NOT NULL DEFAULT ''", "notes": "TEXT NOT NULL DEFAULT ''",

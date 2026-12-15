@@ -334,20 +334,61 @@ class Freshdesk:
             ids += [c['id'] for c in found.get('results') or []]
         return list(dict.fromkeys(ids))
 
+    async def walk(self, q, since=None):
+        """Every ticket matching `q` updated since `since`, oldest change first, one page at a time.
+
+        Freshdesk serves at most 300 pages (30,000 tickets) per query, so after that the
+        query starts again from the last ticket's updated_at. A busy Freshdesk (429) is
+        waited out rather than ending the read."""
+        cursor = since or '2015-01-01T00:00:00Z'
+        while True:
+            last, full = cursor, False
+            for page in range(1, MAX_TICKET_PAGES + 1):
+                for attempt in range(6):
+                    try:
+                        rows = await self.call('GET', '/tickets', params={**q, 'updated_since': cursor, 'order_by': 'updated_at', 'order_type': 'asc',
+                                                                          'per_page': 100, 'page': page, 'include': 'requester,stats'})
+                        break
+                    except HTTPException as e:
+                        if e.status_code != 429 or attempt == 5:
+                            raise
+                        await asyncio.sleep(60)
+                rows = rows or []
+                if rows:
+                    last = rows[-1].get('updated_at') or last
+                    yield [shape_ticket(t, self.host) for t in rows]
+                if len(rows) < 100:
+                    return
+                full = page == MAX_TICKET_PAGES
+            if not full or last <= cursor:
+                return
+            cursor = last  # the next window repeats this second's tickets; callers keep them by id
+
     async def tickets(self, company_ids, emails, since=None):
         out = {}
         queries = [{'company_id': cid} for cid in company_ids] or [{'email': e} for e in emails[:5]]
         for q in queries:
-            for page in range(1, MAX_TICKET_PAGES + 1):  # Freshdesk serves at most 300 pages per query
-                rows = await self.call('GET', '/tickets', params={**q, 'updated_since': since or '2015-01-01T00:00:00Z', 'order_by': 'updated_at', 'order_type': 'desc', 'per_page': 100, 'page': page, 'include': 'requester,stats'})
-                for t in rows or []:
-                    out[t['id']] = shape_ticket(t, self.host)
-                if len(rows or []) < 100:
-                    break
+            async for rows in self.walk(q, since):
+                for t in rows:
+                    out[t['id']] = t
         names = await self.agents() if out else {}
         for t in out.values():
             t['agent'] = names.get(t.get('responder_id'), '') if t.get('responder_id') else ''
         return list(out.values())
+
+    async def companies(self):
+        """Company id → name, to show who an unlinked ticket is from."""
+        names = {}
+        try:
+            for page in range(1, 301):
+                rows = await self.call('GET', '/companies', params={'per_page': 100, 'page': page})
+                for c in rows or []:
+                    names[c.get('id')] = (c.get('name') or '')[:200]
+                if len(rows or []) < 100:
+                    break
+        except HTTPException:
+            pass
+        return names
 
     async def agents(self):
         """Agent id → name, for "assigned to". Read once per sync; empty when the key may not list agents."""

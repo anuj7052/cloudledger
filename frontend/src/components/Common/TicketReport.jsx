@@ -110,7 +110,7 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
       {kind === 'month' && <select aria-label="Month" className={input} value={value} onChange={e => setValue(e.target.value)}>{months.map(m => <option key={m} value={m}>{new Date(`${m}-01T00:00:00`).toLocaleString('en', { month: 'long', year: 'numeric' })}</option>)}</select>}
       {kind === 'fy' && <select aria-label="Financial year" className={input} value={value} onChange={e => setValue(e.target.value)}>{fys.map(s => <option key={s} value={s}>{fyLabel(s)} (Apr {s} – Mar {s + 1})</option>)}</select>}
       {kind === 'custom' && <><input type="date" aria-label="From" className={input} value={custom.start} max={custom.end} onChange={e => setCustom(c => ({ ...c, start: e.target.value }))} /><span className="text-xs text-slate-500">to</span><input type="date" aria-label="To" className={input} value={custom.end} min={custom.start} onChange={e => setCustom(c => ({ ...c, end: e.target.value }))} /></>}
-      {!customerId && <select aria-label="Customer" className={`${input} ml-auto max-w-[16rem]`} value={customer} onChange={e => setCustomer(e.target.value)}><option value="">All linked customers</option>{customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>}
+      {!customerId && <select aria-label="Customer" className={`${input} ml-auto max-w-[16rem]`} value={customer} onChange={e => setCustomer(e.target.value)}><option value="">All customers</option><option value="__unlinked__">Not linked to a customer</option>{customers.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>}
       <button type="button" className={`${btn} ${customerId ? 'ml-auto' : ''}`} onClick={load} disabled={loading} title="Reload the report">{loading ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}Refresh</button>
       {canEdit && !customerId && <button type="button" className={btn} onClick={syncAll} disabled={syncing || data?.sync?.running} title="Fetch every ticket (full history the first time, then only changes) from Freshdesk">{syncing || data?.sync?.running ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}Fetch all tickets</button>}
     </div>
@@ -135,6 +135,9 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
       <p className="text-xs text-slate-500">
         {day(data.start)} – {day(data.end)} · {data.sync.with_tickets} of {data.sync.linked} linked customer{data.sync.linked === 1 ? '' : 's'} have tickets stored
         {data.sync.last_synced && <> · last fetched {new Date(data.sync.last_synced).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</>}
+        {data.sync.stored > 0 && <> · <b className="text-slate-300">{data.sync.stored.toLocaleString('en-IN')}</b> tickets stored from Freshdesk</>}
+        {data.sync.stored > 0 && !data.sync.all_read && <> (still reading the full history{data.sync.read_until ? `, up to ${day(data.sync.read_until)}` : ''})</>}
+        {data.sync.error && <span className="text-rose-600"> · {data.sync.error}</span>}
         {data.sync.running && <> · fetching now…</>}
         {!data.sync.linked && <> · <Link to="/azure-billing" className="text-[#c2410c] underline">link customers to Freshsales</Link> first</>}
       </p>
@@ -171,7 +174,7 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
           <div className="max-h-80 overflow-auto"><table className="w-full text-sm">
             <thead className="sticky top-0 bg-slate-900 text-left text-[11px] uppercase tracking-wide text-slate-500"><tr><th className="px-4 py-2">Customer</th><th className="px-3 py-2 text-right">Created</th><th className="px-3 py-2 text-right">Resolved</th><th className="px-3 py-2 text-right">Open now</th><th className="px-4 py-2 text-right">Avg resolution</th></tr></thead>
             <tbody>{data.customers.map(c => <tr key={c.customer_id} className="border-t border-slate-800 hover:bg-slate-800/50">
-              <td className="px-4 py-2"><button type="button" className="text-left font-medium text-slate-100 hover:text-[#c2410c]" onClick={() => setCustomer(c.customer_id)}>{c.name || c.customer_id}</button></td>
+              <td className="px-4 py-2"><button type="button" className="text-left font-medium text-slate-100 hover:text-[#c2410c]" onClick={() => setCustomer(c.customer_id || '__unlinked__')}>{c.name || c.customer_id}</button></td>
               <td className="px-3 py-2 text-right tabular-nums">{c.created}</td><td className="px-3 py-2 text-right tabular-nums">{c.resolved}</td>
               <td className={`px-3 py-2 text-right tabular-nums ${c.open_now ? 'text-amber-600' : ''}`}>{c.open_now}</td><td className="px-4 py-2 text-right">{hours(c.avg_resolution_hours)}</td></tr>)}
               {!data.customers.length && <tr><td colSpan={5} className="px-4 py-6 text-center text-slate-500">No tickets in this period.</td></tr>}</tbody>
