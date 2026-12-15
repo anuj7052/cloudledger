@@ -164,3 +164,31 @@ async def test_system_identity_retry_without_client_id(reader, monkeypatch):
     monkeypatch.setattr(FakeClient, 'get', get)
     assert await cost_reader.token(CUSTOMER) == 'customer-token'
     assert 'client_id' in seen[0] and 'client_id' not in seen[1]
+
+
+def test_approved_customers_show_without_adding(client, two_customers, reader, monkeypatch):
+    monkeypatch.setattr(settings, 'COST_READER_TENANTS', f'{CUSTOMER.upper()}=Customer A; junk=Nope')
+    client.act_as(identity(two_customers['alice'], ALICE_OID, ALICE_TENANT))
+    listed = {t['tenant_id']: t for t in client.get('/api/v1/tenants').json()}
+    assert listed[CUSTOMER]['tenant_name'] == 'Customer A' and listed[CUSTOMER]['managed'] is True
+    assert 'junk' not in listed
+
+    async def not_home(owner):
+        return False
+    monkeypatch.setattr(workspace_config, 'is_home', not_home)
+    client.act_as(identity(two_customers['bob'], BOB_OID, BOB_TENANT))
+    assert CUSTOMER not in {t['tenant_id'] for t in client.get('/api/v1/tenants').json()}
+
+
+async def test_resolver_accepts_approved_customer_for_home(isolated_db, two_customers, reader, monkeypatch):
+    monkeypatch.setattr(settings, 'COST_READER_TENANTS', f'{CUSTOMER}=Customer A')
+    user = identity(two_customers['alice'], ALICE_OID, ALICE_TENANT)
+    assert await resolve_tenant_token(CUSTOMER, user, isolated_db) == 'customer-token'
+
+    async def not_home(owner):
+        return False
+    monkeypatch.setattr(workspace_config, 'is_home', not_home)
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as exc:
+        await resolve_tenant_token(CUSTOMER, user, isolated_db)
+    assert exc.value.status_code == 403

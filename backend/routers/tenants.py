@@ -88,6 +88,17 @@ async def get_tenants(
             ))
             seen_ids.add(row["tenant_id"])
 
+    # Approved customers set on the server (COST_READER_TENANTS) show up for
+    # Foetron's workspace on their own.
+    presets = cost_reader.preset()
+    if presets and await workspace_config.is_home(current_user["account_id"]):
+        for tenant, name in presets.items():
+            if tenant not in seen_ids:
+                results.append(TenantInfo(
+                    tenant_id=tenant, tenant_name=name, source="cost_reader", managed=True,
+                ))
+                seen_ids.add(tenant)
+
     return results
 
 

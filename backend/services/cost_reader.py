@@ -51,6 +51,17 @@ def configured() -> bool:
     return bool(GUID.match(app_id()) and GUID.match(identity_id()))
 
 
+def preset() -> dict:
+    """Approved customer tenants from COST_READER_TENANTS: {tenant_id: name}."""
+    found = {}
+    for part in (settings.COST_READER_TENANTS or '').replace(',', ';').split(';'):
+        tenant, _, name = part.strip().partition('=')
+        tenant = tenant.strip().lower()
+        if GUID.match(tenant):
+            found[tenant] = name.strip()[:120] or tenant
+    return found if configured() else {}
+
+
 def consent_url(tenant_id: str = 'organizations') -> str:
     """The link a customer's admin opens to approve the cost-reader app."""
     if not configured():

@@ -77,7 +77,7 @@ async def resolve_tenant_token(
             (tenant_id, account_id),
         ) as cursor:
             via_reader = await cursor.fetchone()
-        if via_reader:
+        if via_reader or tenant_id.lower() in cost_reader.preset():
             # Foetron's managed identity: only home workspaces may use it, even
             # if a row was somehow left behind for another workspace.
             if not await workspace_config.is_home(account_id):

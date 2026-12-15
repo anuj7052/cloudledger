@@ -184,6 +184,9 @@ export default function Settings() {
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-medium text-white truncate">{tenantText(t.tenant_name)}</p>
                 <p className="text-[11px] text-slate-500 font-mono truncate">{t.tenant_id}</p>
+                {t.managed && (
+                  <p className="text-[11px] text-slate-500 mt-0.5">Approved customer, added by the server (read-only)</p>
+                )}
                 {t.source === 'session_token' && (
                   <p className="text-[11px] text-slate-500 mt-0.5">
                     {t.account ? `${t.account} · ` : ''}{expiryLabel(t.expires_at)}
@@ -206,7 +209,7 @@ export default function Settings() {
               </span>
               {/* Your own Microsoft login is not something this app stores, so
                   there is nothing here to delete. */}
-              {t.source !== 'delegated' && canManageTenants && (
+              {t.source !== 'delegated' && !t.managed && canManageTenants && (
                 <button
                   onClick={() => handleDeleteTenant(t)}
                   disabled={deletingId === t.tenant_id}

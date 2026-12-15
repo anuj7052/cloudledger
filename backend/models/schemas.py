@@ -304,6 +304,7 @@ class TenantInfo(BaseModel):
     expires_at: Optional[str] = None      # session tokens only
     account: Optional[str] = None         # who the session token belongs to
     subscription_count: Optional[int] = None
+    managed: bool = False                 # listed by the server; cannot be removed here
 
 
 class SubscriptionInfo(BaseModel):

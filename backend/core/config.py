@@ -132,6 +132,9 @@ class Settings(BaseSettings):
     # identity that signs in as it (federated, no secret). Identifiers only.
     COST_READER_CLIENT_ID: str = ""
     COST_READER_MI_CLIENT_ID: str = ""
+    # Customer tenants that approved the cost-reader app, listed for Foetron's
+    # workspace without anyone having to add them: "tenant-id=Name;tenant-id=Name".
+    COST_READER_TENANTS: str = ""
 
     @property
     def cors_origins_list(self) -> List[str]:
