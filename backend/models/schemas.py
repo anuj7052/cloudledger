@@ -300,7 +300,7 @@ class UpdateUserRequest(BaseModel):
 class TenantInfo(BaseModel):
     tenant_id: str
     tenant_name: str
-    source: str = "delegated"  # "delegated" | "service_principal" | "session_token"
+    source: str = "delegated"  # "delegated" | "service_principal" | "session_token" | "cost_reader"
     expires_at: Optional[str] = None      # session tokens only
     account: Optional[str] = None         # who the session token belongs to
     subscription_count: Optional[int] = None
@@ -352,6 +352,25 @@ class AddSessionTokenRequest(BaseModel):
         if not v:
             raise ValueError("Access token is required")
         return v
+
+
+class AddCostReaderTenantRequest(BaseModel):
+    """A customer tenant to reach through the cost-reader app."""
+    tenant_id: str
+    tenant_name: Optional[str] = None
+
+    @field_validator("tenant_id")
+    @classmethod
+    def validate_tenant_id(cls, v: str) -> str:
+        v = (v or "").strip()
+        if not re.match(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", v):
+            raise ValueError("tenant_id must be a valid GUID")
+        return v.lower()
+
+    @field_validator("tenant_name")
+    @classmethod
+    def trim_name(cls, v):
+        return (v or "").strip()[:120] or None
 
 
 class AddTenantRequest(BaseModel):

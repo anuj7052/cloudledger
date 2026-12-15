@@ -34,7 +34,7 @@ async def _claim_orphaned_rows(db: aiosqlite.Connection, user_id: int):
     if row[0] != 1:
         return
 
-    for table in ("service_principals", "session_tokens"):
+    for table in ("service_principals", "session_tokens", "cost_reader_tenants"):
         await db.execute(
             f"UPDATE {table} SET user_id = ? WHERE user_id IS NULL", (user_id,)
         )
@@ -113,7 +113,7 @@ async def upsert_user(db: aiosqlite.Connection, claims: dict) -> aiosqlite.Row:
 async def tenant_counts(db: aiosqlite.Connection) -> dict[int, int]:
     """Connected-tenant count per user id, for the admin list."""
     counts: dict[int, int] = {}
-    for table in ("service_principals", "session_tokens"):
+    for table in ("service_principals", "session_tokens", "cost_reader_tenants"):
         async with db.execute(
             f"SELECT user_id, COUNT(*) AS n FROM {table} "
             "WHERE user_id IS NOT NULL GROUP BY user_id"

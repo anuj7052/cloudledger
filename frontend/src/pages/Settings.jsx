@@ -1,12 +1,13 @@
 import { lazy, Suspense, useState, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, Trash2, Upload, CheckCircle, FileSpreadsheet, FileText, FileType, X, GitCompareArrows, KeyRound, Download } from 'lucide-react';
+import { Plus, Trash2, Upload, CheckCircle, FileSpreadsheet, FileText, FileType, X, GitCompareArrows, KeyRound, Download, Building2 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { deleteTenant, downloadSetupGuide, uploadCSV } from '../api/client';
 import AddTenantModal from '../components/TenantManager/AddTenantModal';
 import IntegrationsPanel from '../components/Settings/IntegrationsPanel';
 import ElevateAccessPanel from '../components/Settings/ElevateAccessPanel';
 import AddSessionTokenModal from '../components/TenantManager/AddSessionTokenModal';
+import AddCostReaderModal from '../components/TenantManager/AddCostReaderModal';
 import PortalGuide from '../components/Common/PortalGuide';
 import { EXPORT_GUIDE } from '../components/Common/portalGuides';
 import CurrencyApiBar from '../components/Common/CurrencyApiBar';
@@ -49,6 +50,7 @@ export default function Settings() {
   const ownerEmail = me?.owner_email || '';
   const [showModal, setShowModal] = useState(false);
   const [showTokenModal, setShowTokenModal] = useState(false);
+  const [showReaderModal, setShowReaderModal] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -118,7 +120,7 @@ export default function Settings() {
           <div>
             <h2 className="text-sm font-semibold text-white">Connected Tenants</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Your Microsoft login, plus any Service Principal or session-token tenants
+              Your Microsoft login, plus customers (cost-reader app), Service Principal or session-token tenants
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -138,6 +140,14 @@ export default function Settings() {
             </button>
             {canManageTenants && (
             <>
+            <button
+              onClick={() => setShowReaderModal(true)}
+              title="Read-only access to a customer tenant through Foetron's cost-reader app (managed identity, no secret)"
+              className="flex items-center gap-2 border border-slate-700 hover:border-slate-600 text-slate-300 hover:text-white text-sm px-3 py-2 rounded-xl transition"
+            >
+              <Building2 className="w-4 h-4" />
+              Connect customer
+            </button>
             <button
               onClick={() => setShowTokenModal(true)}
               className="flex items-center gap-2 border border-slate-700 hover:border-slate-600 text-slate-300 hover:text-white text-sm px-3 py-2 rounded-xl transition"
@@ -186,10 +196,12 @@ export default function Settings() {
               <span className={`text-xs px-2 py-0.5 rounded-full whitespace-nowrap ${
                 t.source === 'delegated' ? 'bg-blue-500/15 text-blue-300'
                   : t.source === 'session_token' ? 'bg-amber-500/15 text-amber-300'
+                  : t.source === 'cost_reader' ? 'bg-emerald-500/15 text-emerald-300'
                   : 'bg-violet-500/15 text-violet-300'
               }`}>
                 {t.source === 'delegated' ? 'Microsoft Login'
                   : t.source === 'session_token' ? 'Session Token'
+                  : t.source === 'cost_reader' ? 'Cost-reader app'
                   : 'Service Principal'}
               </span>
               {/* Your own Microsoft login is not something this app stores, so
@@ -448,6 +460,7 @@ export default function Settings() {
 
       {showModal && <AddTenantModal onClose={() => setShowModal(false)} />}
       {showTokenModal && <AddSessionTokenModal onClose={() => setShowTokenModal(false)} />}
+      {showReaderModal && <AddCostReaderModal onClose={() => setShowReaderModal(false)} />}
     </div>
   );
 }

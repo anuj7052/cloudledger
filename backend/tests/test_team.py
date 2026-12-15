@@ -452,6 +452,7 @@ async def test_every_state_changing_route_that_touches_azure_is_gated():
     expected = {
         ("POST", "/api/v1/tenants"),
         ("POST", "/api/v1/tenants/token"),
+        ("POST", "/api/v1/tenants/cost-reader"),
         ("DELETE", "/api/v1/tenants/{tenant_id}"),
         ("POST", "/api/v1/integrations"),
         ("PATCH", "/api/v1/integrations/{integration_id}"),

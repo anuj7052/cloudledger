@@ -119,6 +119,18 @@ _SCHEMAS = {
             UNIQUE (user_id, tenant_id)
         )
     """,
+    # Customer tenants reached through the cost-reader app (managed identity,
+    # federated). Nothing secret is stored: just which tenant, for whom.
+    "cost_reader_tenants": """
+        CREATE TABLE IF NOT EXISTS cost_reader_tenants (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id      INTEGER REFERENCES users(id) ON DELETE CASCADE,
+            tenant_id    TEXT    NOT NULL,
+            tenant_name  TEXT    NOT NULL,
+            created_at   TEXT    DEFAULT (CURRENT_TIMESTAMP),
+            UNIQUE (user_id, tenant_id)
+        )
+    """,
     # Endpoints and models a customer brings themselves: their own OpenAI or
     # Azure OpenAI deployment, a gateway, or a webhook. Scoped to the owner so
     # one customer's key is never reachable by another.
@@ -782,6 +794,7 @@ async def init_db():
 
         await db.execute(_SCHEMAS["service_principals"])
         await db.execute(_SCHEMAS["session_tokens"])
+        await db.execute(_SCHEMAS["cost_reader_tenants"])
         await _add_missing_columns(
             db,
             "user_integrations",

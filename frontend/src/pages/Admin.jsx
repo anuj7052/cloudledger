@@ -157,7 +157,9 @@ function ConnectionList({ userId }) {
           <div className="flex items-center gap-2 shrink-0">
             {c.source === 'session_token'
               ? <Pill tone="bg-amber-900/60 text-amber-300"><KeyRound className="w-3 h-3" />Session token</Pill>
-              : <Pill tone="bg-blue-900/60 text-blue-300"><Cloud className="w-3 h-3" />Service principal</Pill>}
+              : c.source === 'cost_reader'
+                ? <Pill tone="bg-emerald-900/60 text-emerald-300"><Cloud className="w-3 h-3" />Cost-reader app</Pill>
+                : <Pill tone="bg-blue-900/60 text-blue-300"><Cloud className="w-3 h-3" />Service principal</Pill>}
             <span className="text-xs text-slate-500">{fmtDate(c.created_at)}</span>
           </div>
         </div>

@@ -209,6 +209,7 @@ export default function Topbar() {
                   <p className="text-xs text-slate-500">
                     {t.source === 'delegated' ? 'Microsoft Login'
                       : t.source === 'session_token' ? 'Session Token'
+                      : t.source === 'cost_reader' ? 'Cost-reader app'
                       : 'Service Principal'} · {t.tenant_id.slice(0, 8)}…
                   </p>
                 </button>

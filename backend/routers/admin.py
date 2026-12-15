@@ -176,6 +176,7 @@ async def stats(db: aiosqlite.Connection = Depends(get_db)):
         "connected_tenants": (
             await scalar("SELECT COUNT(*) FROM service_principals")
             + await scalar("SELECT COUNT(*) FROM session_tokens")
+            + await scalar("SELECT COUNT(*) FROM cost_reader_tenants")
         ),
         "new_users_30d": await scalar(
             "SELECT COUNT(*) FROM users WHERE created_at >= ?", (thirty_days_ago,)
@@ -240,6 +241,16 @@ async def get_user(user_id: int, db: aiosqlite.Connection = Depends(get_db)):
                 created_at=r["created_at"],
                 expires_at=r["expires_at"],
                 account=r["account"],
+            ))
+
+    async with db.execute(
+        "SELECT tenant_id, tenant_name, created_at FROM cost_reader_tenants WHERE user_id = ?",
+        (user_id,),
+    ) as cursor:
+        for r in await cursor.fetchall():
+            connections.append(UserConnection(
+                tenant_id=r["tenant_id"], tenant_name=r["tenant_name"],
+                source="cost_reader", created_at=r["created_at"],
             ))
 
     return UserDetail(
@@ -314,5 +325,6 @@ async def delete_user(
 
     await db.execute("DELETE FROM service_principals WHERE user_id = ?", (user_id,))
     await db.execute("DELETE FROM session_tokens WHERE user_id = ?", (user_id,))
+    await db.execute("DELETE FROM cost_reader_tenants WHERE user_id = ?", (user_id,))
     await db.execute("DELETE FROM users WHERE id = ?", (user_id,))
     await db.commit()

@@ -170,7 +170,7 @@ async def has_connected_tenants(db: aiosqlite.Connection, user_id: int) -> bool:
     an account and nothing else; treating that as a workspace made them
     impossible to invite, and told them to disconnect tenants they never had.
     """
-    for table in ("service_principals", "session_tokens"):
+    for table in ("service_principals", "session_tokens", "cost_reader_tenants"):
         async with db.execute(
             f"SELECT 1 FROM {table} WHERE user_id = ? LIMIT 1", (user_id,)
         ) as cursor:

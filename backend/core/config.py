@@ -128,6 +128,10 @@ class Settings(BaseSettings):
     # Platform admins (ADMIN_EMAILS) also may. Every other workspace connects
     # its own. Empty in production means: platform admins only.
     HOME_TENANT_IDS: str = ""
+    # Foetron's multi-tenant cost-reader app and the App Service managed
+    # identity that signs in as it (federated, no secret). Identifiers only.
+    COST_READER_CLIENT_ID: str = ""
+    COST_READER_MI_CLIENT_ID: str = ""
 
     @property
     def cors_origins_list(self) -> List[str]:

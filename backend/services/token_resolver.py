@@ -8,6 +8,8 @@ Three ways in, tried in order:
   2. The caller's own delegated token from the Microsoft sign-in, for their
      own directory.
   3. A service principal they registered for that tenant.
+  4. A customer tenant connected through Foetron's cost-reader app (managed
+     identity, federated) -- home workspaces only.
 
 Every one of those is something the caller supplied or is. There was a fourth
 -- the machine's own `az login` -- and it was removed because it was none of
@@ -26,7 +28,7 @@ from typing import List
 import aiosqlite
 from fastapi import HTTPException
 
-from services import azure_names
+from services import azure_names, cost_reader, workspace_config
 from services.azure_mgmt import get_sp_token, is_expired, list_subscriptions
 
 log = logging.getLogger(__name__)
@@ -70,6 +72,20 @@ async def resolve_tenant_token(
     ) as cursor:
         row = await cursor.fetchone()
     if not row:
+        async with db.execute(
+            "SELECT 1 FROM cost_reader_tenants WHERE tenant_id = ? AND user_id = ?",
+            (tenant_id, account_id),
+        ) as cursor:
+            via_reader = await cursor.fetchone()
+        if via_reader:
+            # Foetron's managed identity: only home workspaces may use it, even
+            # if a row was somehow left behind for another workspace.
+            if not await workspace_config.is_home(account_id):
+                raise HTTPException(status_code=403, detail="The cost-reader app is only for Foetron's own workspace.")
+            try:
+                return await cost_reader.token(tenant_id)
+            except cost_reader.CostReaderError as exc:
+                raise HTTPException(status_code=502, detail=str(exc))
         raise HTTPException(
             status_code=403,
             detail=(

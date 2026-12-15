@@ -650,6 +650,8 @@ export const fetchProvisionDeployment = (id) =>
 export const fetchTenants = () => api.get('/tenants').then(r => r.data);
 export const addTenant = (body) => api.post('/tenants', body).then(r => r.data);
 export const addSessionToken = (body) => api.post('/tenants/token', body).then(r => r.data);
+export const getCostReaderStatus = () => api.get('/tenants/cost-reader').then(r => r.data);
+export const addCostReaderTenant = (body) => api.post('/tenants/cost-reader', body).then(r => r.data);
 export const deleteTenant = (tenantId) => api.delete(`/tenants/${tenantId}`);
 
 export const fetchSubscriptions = (tenantId) =>

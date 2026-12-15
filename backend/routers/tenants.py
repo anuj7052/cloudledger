@@ -4,7 +4,10 @@ from auth.dependencies import get_current_user, require_workspace_admin
 from services.azure_mgmt import (
     get_sp_token, is_expired, list_subscriptions, read_token_claims, token_expiry,
 )
-from models.schemas import TenantInfo, AddTenantRequest, AddSessionTokenRequest
+from models.schemas import (
+    AddCostReaderTenantRequest, AddSessionTokenRequest, AddTenantRequest, TenantInfo,
+)
+from services import cost_reader, workspace_config
 from core.db import get_db
 
 router = APIRouter(prefix="/api/tenants", tags=["tenants"])
@@ -70,7 +73,83 @@ async def get_tenants(
             results.append(entry)
             seen_ids.add(row["tenant_id"])
 
+    # Customer tenants reached through the cost-reader app. A session token or
+    # service principal for the same tenant is the one actually used, so it
+    # keeps its badge.
+    async with db.execute(
+        "SELECT tenant_id, tenant_name FROM cost_reader_tenants WHERE user_id = ?",
+        (current_user["account_id"],),
+    ) as cursor:
+        rows = await cursor.fetchall()
+    for row in rows:
+        if row["tenant_id"] not in seen_ids:
+            results.append(TenantInfo(
+                tenant_id=row["tenant_id"], tenant_name=row["tenant_name"], source="cost_reader",
+            ))
+            seen_ids.add(row["tenant_id"])
+
     return results
+
+
+@router.get("/cost-reader")
+async def cost_reader_status(current_user: dict = Depends(get_current_user)):
+    """Is the cost-reader app set up here, and may this workspace use it?"""
+    allowed = await workspace_config.is_home(current_user["account_id"])
+    ready = cost_reader.configured()
+    return {
+        "configured": ready,
+        "allowed": allowed,
+        "app_id": cost_reader.app_id() if ready and allowed else "",
+        "consent_url": cost_reader.consent_url() if allowed else "",
+    }
+
+
+@router.post(
+    "/cost-reader", response_model=TenantInfo, status_code=201,
+    dependencies=[Depends(require_workspace_admin)],
+)
+async def add_cost_reader_tenant(
+    body: AddCostReaderTenantRequest,
+    current_user: dict = Depends(get_current_user),
+    db: aiosqlite.Connection = Depends(get_db),
+):
+    """
+    Connect a customer tenant through the cost-reader app (no secret).
+
+    Signs in to that tenant first and lists its subscriptions, so a tenant
+    whose admin has not approved the app fails here with a clear reason
+    instead of later on every page. Read-only: nothing in the customer's
+    tenant is changed.
+    """
+    owner = current_user["account_id"]
+    if not await workspace_config.is_home(owner):
+        raise HTTPException(status_code=403, detail="The cost-reader app is only for Foetron's own workspace.")
+    if not cost_reader.configured():
+        raise HTTPException(status_code=503, detail="The cost-reader app is not set up on this server.")
+    try:
+        token = await cost_reader.token(body.tenant_id)
+        subscriptions = await list_subscriptions(token)
+    except cost_reader.CostReaderError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    except Exception:
+        cost_reader.forget(body.tenant_id)
+        raise HTTPException(
+            status_code=502,
+            detail="Signed in, but Azure would not list this tenant's subscriptions. Check the app has Reader there.",
+        )
+    name = body.tenant_name or body.tenant_id
+    await db.execute(
+        """
+        INSERT INTO cost_reader_tenants (user_id, tenant_id, tenant_name) VALUES (?, ?, ?)
+        ON CONFLICT(user_id, tenant_id) DO UPDATE SET tenant_name=excluded.tenant_name
+        """,
+        (owner, body.tenant_id, name),
+    )
+    await db.commit()
+    return TenantInfo(
+        tenant_id=body.tenant_id, tenant_name=name, source="cost_reader",
+        subscription_count=len(subscriptions),
+    )
 
 
 @router.post(
@@ -218,7 +297,7 @@ async def delete_tenant(
     current_user: dict = Depends(get_current_user),
     db: aiosqlite.Connection = Depends(get_db),
 ):
-    """Remove a stored Service Principal or session-token tenant."""
+    """Remove a stored Service Principal, session-token or cost-reader tenant."""
     account_id = current_user["account_id"]
     await db.execute(
         "DELETE FROM service_principals WHERE tenant_id = ? AND user_id = ?",
@@ -226,6 +305,10 @@ async def delete_tenant(
     )
     await db.execute(
         "DELETE FROM session_tokens WHERE tenant_id = ? AND user_id = ?",
+        (tenant_id, account_id),
+    )
+    await db.execute(
+        "DELETE FROM cost_reader_tenants WHERE tenant_id = ? AND user_id = ?",
         (tenant_id, account_id),
     )
     await db.commit()

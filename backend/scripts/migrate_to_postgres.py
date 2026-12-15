@@ -32,6 +32,7 @@ TABLE_ORDER = [
     "team_invitations",
     "service_principals",
     "session_tokens",
+    "cost_reader_tenants",
     "user_integrations",
     "integration_usage",
     "provision_deployments",

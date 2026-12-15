@@ -117,6 +117,11 @@ function SourceBadge({ source, fileName }) {
       label: 'Live Azure — pasted session token',
       tone: 'bg-amber-500/10 text-amber-300 border-amber-500/30',
     },
+    cost_reader: {
+      icon: Cloud,
+      label: 'Live Azure — cost-reader app (read-only)',
+      tone: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30',
+    },
     delegated: {
       icon: Cloud,
       label: 'Live Azure — your Microsoft sign-in',
