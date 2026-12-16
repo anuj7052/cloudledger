@@ -253,3 +253,50 @@ async def test_vault_list_needs_permission_says_so(monkeypatch):
     values, tags, errors = await crm_vault.read_named('https://kv.vault.azure.net', names=['cost-reader-tenants'], prefix='p-')
     assert values == {} and len(errors) == 2 and 'list' in errors[0]
     assert await crm_vault.read_named('https://evil.example.com', names=['x']) == ({}, {}, [])
+
+
+async def test_customers_domains_find_their_tenants(isolated_db, two_customers, reader, monkeypatch):
+    from services import crm_vault
+    alice = two_customers['alice']['id']
+    async with isolated_db.execute("SELECT name FROM sqlite_master WHERE name='billing_customers'") as cur:
+        assert await cur.fetchone(), 'init_db creates the billing tables'
+    await isolated_db.execute("INSERT INTO billing_customers(id, owner_id, name, contact_email) VALUES('c1', ?, 'Customer A', 'it@customer-a.com')", (alice,))
+    await isolated_db.execute("INSERT INTO billing_customers(id, owner_id, name, contact_email) VALUES('c2', ?, 'Other Ltd', 'boss@gmail.com')", (alice,))
+    await isolated_db.execute("INSERT INTO billing_customers(id, owner_id, name, contact_email, crm_domains) VALUES('c3', ?, 'Waiting Co', '', 'waiting.co')", (alice,))
+    await isolated_db.commit()
+
+    async def no_vault(url, names=(), prefix=''):
+        return {}, {}, []
+    monkeypatch.setattr(crm_vault, 'read_named', no_vault)
+    looked = []
+
+    async def lookup(client, domain):
+        looked.append(domain)
+        return {'customer-a.com': CUSTOMER, 'waiting.co': WAITING}.get(domain, '')
+    monkeypatch.setattr(cost_reader, '_lookup_domain', lookup)
+    tried = []
+
+    async def token(tenant):
+        tried.append(tenant)
+        if tenant == WAITING:
+            raise cost_reader.CostReaderError('not approved')
+        return 'tok'
+    monkeypatch.setattr(cost_reader, 'token', token)
+
+    async def name(access, tenant):
+        return 'Customer A (Azure)'
+    monkeypatch.setattr(cost_reader, '_tenant_name', name)
+
+    assert await cost_reader.discover(isolated_db) == {CUSTOMER: 'Customer A (Azure)'}
+    assert sorted(looked) == ['customer-a.com', 'waiting.co']   # gmail is never looked up
+    assert cost_reader.discovery()['waiting'] == []              # unlisted, unapproved: not shown
+    # next run: domains are not looked up again and the refusing tenant waits an hour
+    looked.clear(); tried.clear()
+    assert await cost_reader.discover(isolated_db) == {CUSTOMER: 'Customer A (Azure)'}
+    assert looked == [] and tried == [CUSTOMER]
+
+
+def test_domain_of():
+    assert cost_reader.domain_of('IT@Customer-A.com') == 'customer-a.com'
+    assert cost_reader.domain_of('https://www.example.in/about') == 'example.in'
+    assert cost_reader.domain_of('x@gmail.com') == '' and cost_reader.domain_of('nonsense') == ''

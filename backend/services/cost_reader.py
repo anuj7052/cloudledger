@@ -73,7 +73,20 @@ def preset() -> dict:
 # ── Discovery: tenants listed in Key Vault, checked against the approval ────
 
 ANY_GUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', re.I)
-_found = {'at': 0.0, 'approved': {}, 'waiting': {}, 'errors': [], 'names': {}}
+_found = {'at': 0.0, 'approved': {}, 'waiting': {}, 'errors': [], 'names': {}, 'from_customers': 0, 'tried': {}}
+
+# Customers' own mail domains point to their Microsoft tenant. Domains of
+# personal mail services never do, so they are not looked up.
+FREE_MAIL = {'gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.co.in', 'outlook.com', 'hotmail.com', 'live.com',
+             'msn.com', 'icloud.com', 'me.com', 'aol.com', 'rediffmail.com', 'protonmail.com', 'proton.me',
+             'zoho.com', 'zohomail.in', 'yandex.com', 'gmx.com', 'mail.com', 'foetron.com'}
+DOMAIN = re.compile(r'^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$')
+DOMAIN_TABLE = """CREATE TABLE IF NOT EXISTS cost_reader_domains (
+    domain TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '',
+    checked_at TEXT NOT NULL DEFAULT '')"""
+DOMAIN_RECHECK_DAYS = 7
+DOMAINS_PER_RUN = 300
+RETRY_UNAPPROVED_SECONDS = 3600
 
 
 def parse_tenants(text) -> dict:
@@ -151,28 +164,127 @@ async def _tenant_name(access_token, tenant_id) -> str:
     return ''
 
 
-async def discover() -> dict:
-    """Read the tenant list (app setting + Key Vault) and keep the tenants whose admin
-    approved the app. Run before every background read, so a customer added to
-    Key Vault (or one whose admin approves later) is read on the next run."""
+def domain_of(value) -> str:
+    value = (value or '').strip().lower()
+    value = value.rsplit('@', 1)[-1] if '@' in value else value
+    value = re.sub(r'^https?://', '', value).split('/')[0].removeprefix('www.')
+    return value if DOMAIN.match(value) and value not in FREE_MAIL else ''
+
+
+async def _lookup_domain(client, domain) -> str:
+    """The Microsoft tenant a domain belongs to (Microsoft's public sign-in
+    metadata; nothing but the domain is sent), or '' when it has none."""
+    try:
+        r = await client.get(f'https://login.microsoftonline.com/{domain}/v2.0/.well-known/openid-configuration')
+        if r.status_code != 200:
+            return ''
+        m = ANY_GUID.search(r.json().get('issuer') or '')
+        return m.group(0).lower() if m else ''
+    except (httpx.HTTPError, ValueError):
+        return None  # try again next run
+
+
+async def _customer_tenants(db) -> dict:
+    """{tenant_id: customer name} for the home workspaces' customers, found from
+    their mail and CRM domains. Each domain is looked up once a week."""
+    from datetime import datetime, timedelta, timezone
+    from services import workspace_config
+    await db.execute(DOMAIN_TABLE)
+    homes = []
+    async with db.execute('SELECT id FROM users WHERE owner_id IS NULL') as cursor:
+        for r in await cursor.fetchall():
+            if await workspace_config.is_home(r[0]):
+                homes.append(r[0])
+    names = {}
+    for owner in homes:
+        queries = (
+            ('SELECT COALESCE(NULLIF(crm_name, \'\'), name), contact_email, crm_domains FROM billing_customers WHERE owner_id=?', True),
+            ('SELECT c.name, d.domain, \'\' FROM billing_crm_contacts d JOIN billing_customers c ON c.id=d.customer_id AND c.owner_id=d.owner_id WHERE d.owner_id=?', False),
+        )
+        for sql, _ in queries:
+            try:
+                async with db.execute(sql, (owner,)) as cursor:
+                    rows = await cursor.fetchall()
+            except Exception:  # noqa: BLE001  (billing tables not created yet)
+                rows = []
+            for name, mail, extra in rows:
+                for d in [mail, *(extra or '').split(',')]:
+                    d = domain_of(d)
+                    if d:
+                        names.setdefault(d, (name or '').strip()[:120])
+    if not names:
+        return {}
+    known = {}
+    async with db.execute('SELECT domain, tenant_id, checked_at FROM cost_reader_domains') as cursor:
+        for r in await cursor.fetchall():
+            known[r[0]] = (r[1], r[2])
+    stale = (datetime.now(timezone.utc) - timedelta(days=DOMAIN_RECHECK_DAYS)).isoformat()
+    todo = [d for d in sorted(names) if d not in known or (known[d][1] or '') < stale][:DOMAINS_PER_RUN]
+    if todo:
+        gate = asyncio.Semaphore(8)
+        async with httpx.AsyncClient(timeout=10) as client:
+            async def one(d):
+                async with gate:
+                    return d, await _lookup_domain(client, d)
+            stamp = datetime.now(timezone.utc).isoformat()
+            for d, tenant in await asyncio.gather(*(one(d) for d in todo)):
+                if tenant is None:
+                    continue
+                known[d] = (tenant, stamp)
+                await db.execute(
+                    'INSERT INTO cost_reader_domains(domain, tenant_id, name, checked_at) VALUES(?,?,?,?) '
+                    'ON CONFLICT(domain) DO UPDATE SET tenant_id=excluded.tenant_id, name=excluded.name, checked_at=excluded.checked_at',
+                    (d, tenant, names[d], stamp))
+        await db.commit()
+    found = {}
+    for d, name in names.items():
+        tenant = (known.get(d) or ('', ''))[0]
+        if GUID.match(tenant or '') and tenant not in found:
+            found[tenant] = name
+    return found
+
+
+async def discover(db=None) -> dict:
+    """Find every customer tenant whose admin approved the app, with no list to keep:
+    tenants named in Key Vault or COST_READER_TENANTS, plus the tenants behind the
+    home workspace's customers' domains. Run before every background read, so a
+    customer whose admin approves is read in the next 15-minute run."""
     if not configured():
         return {}
     candidates, errors = await _vault_listed()
     for tenant, name in _listed().items():
         candidates.setdefault(tenant, name if name != tenant else '')
+    listed = set(candidates)
+    from_customers = {}
+    if db is not None:
+        try:
+            from_customers = await _customer_tenants(db)
+        except Exception:  # noqa: BLE001
+            errors.append("Customers' Microsoft tenants could not be looked up this time.")
+    for tenant, name in from_customers.items():
+        candidates.setdefault(tenant, name)
     approved, waiting = {}, {}
+    now = time.time()
     for tenant, name in candidates.items():
+        # A tenant that refused recently is asked again once an hour, not every run.
+        if tenant not in _found['approved'] and now - _found['tried'].get(tenant, 0) < RETRY_UNAPPROVED_SECONDS:
+            if tenant in _found['waiting']:
+                waiting[tenant] = _found['waiting'][tenant]
+            continue
         try:
             access = await token(tenant)
         except CostReaderError as exc:
-            waiting[tenant] = {'name': name or _found['names'].get(tenant, ''), 'reason': str(exc)}
+            _found['tried'][tenant] = now
+            if tenant in listed:
+                waiting[tenant] = {'name': name or _found['names'].get(tenant, ''), 'reason': str(exc)}
             continue
-        if not name:
-            name = _found['names'].get(tenant) or await _tenant_name(access, tenant)
-        name = name or tenant
-        _found['names'][tenant] = name
-        approved[tenant] = name
-    _found.update(at=time.time(), approved=approved, waiting=waiting, errors=errors)
+        _found['tried'].pop(tenant, None)
+        known = _found['names'].get(tenant)
+        if not known:
+            known = await _tenant_name(access, tenant) or name or tenant
+        _found['names'][tenant] = known
+        approved[tenant] = known
+    _found.update(at=now, approved=approved, waiting=waiting, errors=errors, from_customers=len(from_customers))
     return approved
 
 
@@ -181,6 +293,7 @@ def discovery() -> dict:
     return {
         'checked_at': _found['at'],
         'approved': len(_found['approved']),
+        'customer_tenants_checked': _found['from_customers'],
         'waiting': [{'tenant_id': k, **v} for k, v in sorted(_found['waiting'].items())],
         'errors': list(_found['errors']),
     }

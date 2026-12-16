@@ -830,17 +830,17 @@ async def _owners(db):
 
 async def run_once(db_path=None):
     from services import cost_reader
-    try:
-        # Customers added to Key Vault, or whose admin approved the app since the
-        # last run, are picked up here and read in this same run.
-        found = await cost_reader.discover()
-        if found:
-            log.info('cost-reader tenants approved', extra={'tenants': len(found)})
-    except Exception:  # noqa: BLE001
-        log.exception('cost-reader discovery failed')
     db = await db_module.connect(db_path)
     try:
         await ensure(db)
+        try:
+            # Customers whose admin approved the cost-reader app since the last
+            # run are picked up here and read in this same run.
+            found = await cost_reader.discover(db)
+            log.info('cost-reader tenants approved', extra={'tenants': len(found)})
+        except Exception:  # noqa: BLE001
+            await db.rollback()
+            log.exception('cost-reader discovery failed')
         for owner in await _owners(db):
             if owner in _running:
                 continue

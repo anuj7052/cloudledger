@@ -136,15 +136,18 @@ function Field({ label, value, onChange, placeholder, mono }) {
   );
 }
 
-/** Customers listed in Key Vault are connected on their own once approved. */
+/** Approved customers are connected on their own; listed ones still waiting are shown. */
 function Discovery({ info }) {
   if (!info) return null;
   const waiting = info.waiting || [];
   return (
     <div className="rounded-lg border border-slate-700 p-3 text-xs leading-relaxed text-slate-400 space-y-1.5">
       <p>
-        Customers listed in Key Vault are connected automatically and read every 15 minutes.
-        {info.checked_at ? ` ${info.approved} approved right now.` : ' First check runs shortly after the app starts.'}
+        Every customer whose admin approves the app is connected on its own and read every 15 minutes
+        (found from your customers&apos; mail domains, Key Vault and the app settings).
+        {info.checked_at
+          ? ` ${info.approved} approved right now; ${info.customer_tenants_checked || 0} customer tenants checked.`
+          : ' First check runs shortly after the app starts.'}
       </p>
       {waiting.length > 0 && (
         <div>
