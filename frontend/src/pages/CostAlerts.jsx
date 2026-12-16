@@ -6,6 +6,7 @@ import {
 } from '../api/client';
 import { useAppStore } from '../store/useAppStore';
 import CostAlertsDashboard from '../components/Cards/CostAlertsDashboard';
+import { CostStrip } from '../components/Layout/CostNavigation';
 
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
@@ -144,9 +145,9 @@ export default function CostAlerts() {
   }, [data, query]);
 
   if (error && !data) {
-    return <div className="mx-auto max-w-5xl p-6"><p className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</p></div>;
+    return <div className="mx-auto max-w-screen-2xl space-y-4 p-4 sm:p-6"><CostStrip /><p className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{error}</p></div>;
   }
-  if (!data || !form) return <div className="p-6 text-sm text-slate-500">Loading…</div>;
+  if (!data || !form) return <div className="mx-auto max-w-screen-2xl space-y-4 p-4 sm:p-6"><CostStrip /><p className="text-sm text-slate-500">Loading…</p></div>;
 
   const subs = data.subscriptions;
   const over = subs.filter(s => s.latest_limit != null && s.latest_amount > s.latest_limit).length;
@@ -159,7 +160,7 @@ export default function CostAlerts() {
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-bold text-white"><BellRing className="h-6 w-6 text-[#ea580c]" /> Cost alerts</h1>
           <p className="mt-1 text-sm text-slate-400">
-            Daily cost of every resource, for every tenant and subscription, read from Azure every {data.sync_hours} hours and stored.
+            Daily cost of every resource, for every tenant and subscription, read from Azure every {data.sync_minutes || 15} minutes and stored.
             A mail goes out when a day costs more than its usual level.
           </p>
         </div>
@@ -177,6 +178,8 @@ export default function CostAlerts() {
         {over ? <> · <span className="font-semibold text-[#c2410c]">{over} over the limit on their latest day</span></> : null}
         {failed ? <> · <span className="text-red-500">{failed} could not be read</span></> : null}
       </p>
+
+      <CostStrip />
 
       <CostAlertsDashboard data={data} />
 

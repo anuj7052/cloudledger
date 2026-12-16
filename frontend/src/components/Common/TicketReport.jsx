@@ -37,9 +37,9 @@ function Kpi({ label, value, hint }) {
 }
 
 function csv(rows) {
-  const head = ['Ticket', 'Customer', 'Subject', 'Type', 'Status', 'Priority', 'Requester', 'Assigned to', 'Tags', 'Opened', 'Resolved', 'Resolution hours', 'Open days'];
+  const head = ['Ticket', 'Customer', 'Subject', 'Type', 'Status', 'Priority', 'Requester', 'Assigned to', 'Tags', 'Looks like', 'Opened', 'Resolved', 'Resolution hours', 'Open days'];
   const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  return [head, ...rows.map(t => [t.id, t.customer, t.subject, t.type, t.status, t.priority, t.requester, t.agent, (t.tags || []).join('; '), t.opened_at, t.resolved_at, t.resolution_hours, t.open_days])].map(r => r.map(esc).join(',')).join('\n');
+  return [head, ...rows.map(t => [t.id, t.customer, t.subject, t.type, t.status, t.priority, t.requester, t.agent, (t.tags || []).join('; '), t.suggested, t.opened_at, t.resolved_at, t.resolution_hours, t.open_days])].map(r => r.map(esc).join(',')).join('\n');
 }
 
 export default function TicketReport({ customerId = '', canEdit = false, compact = false }) {
@@ -61,17 +61,18 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
   const [requester, setRequester] = useState('');
   const [agent, setAgent] = useState('');
   const [tag, setTag] = useState('');
+  const [suggested, setSuggested] = useState('');
 
   const range = kind === 'custom' ? custom : periodRange(kind, value, now);
   const load = useCallback(() => {
     if (!range.start || !range.end || range.end < range.start) return;
     setLoading(true);
-    const filters = Object.fromEntries(Object.entries({ customer_id: customer, type, requester, agent, tag }).filter(([, v]) => v));
+    const filters = Object.fromEntries(Object.entries({ customer_id: customer, type, requester, agent, tag, suggested }).filter(([, v]) => v));
     api.getTicketReport({ start: range.start, end: range.end, ...filters })
       .then(d => { setData(d); setError(''); })
       .catch(e => setError(errorMessage(e)))
       .finally(() => setLoading(false));
-  }, [range.start, range.end, customer, type, requester, agent, tag]);
+  }, [range.start, range.end, customer, type, requester, agent, tag, suggested]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (!customerId) api.listBillingCustomers().then(r => setCustomers((r.items || r || []).filter(c => c.crm_account_id))).catch(() => {}); }, [customerId]);
 
@@ -125,7 +126,12 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
       <FilterSelect label="Requester" all="All requesters" value={requester} onChange={setRequester} options={data.requester_options} />
       <FilterSelect label="Assigned to" all="All agents" value={agent} onChange={setAgent} options={data.agent_options} />
       <FilterSelect label="Tag" all="All tags" value={tag} onChange={setTag} options={data.tag_options} />
-      {(requester || agent || tag) && <button type="button" className={btn} onClick={() => { setRequester(''); setAgent(''); setTag(''); }}>Clear filters</button>}
+      <FilterSelect label="Looks like" all="Any area" value={suggested} onChange={setSuggested} options={data.suggested_options} />
+      <button type="button" aria-pressed={agent === 'Unassigned'} className={chip(agent === 'Unassigned')} onClick={() => setAgent(a => (a === 'Unassigned' ? '' : 'Unassigned'))}
+        title="Tickets nobody is assigned to">
+        Unassigned only{(() => { const n = data.agent_options?.find(o => o.value === 'Unassigned')?.count; return n ? ` (${n})` : ''; })()}
+      </button>
+      {(requester || agent || tag || suggested) && <button type="button" className={btn} onClick={() => { setRequester(''); setAgent(''); setTag(''); setSuggested(''); }}>Clear filters</button>}
     </div>}
 
     {error && <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600">{error}</p>}
@@ -214,7 +220,9 @@ export default function TicketReport({ customerId = '', canEdit = false, compact
               {(x.tags || []).map(g => <button key={g} type="button" onClick={() => setTag(g)} className="rounded-full bg-violet-500/10 px-1.5 text-[10px] font-medium text-violet-600 hover:bg-violet-500/20">#{g}</button>)}
             </span></td>
             {!customer && <td className="px-3 py-2 text-slate-300">{x.customer}</td>}
-            <td className="px-3 py-2">{x.type && x.type !== 'No type' ? <button type="button" onClick={() => setType(x.type)} className="whitespace-nowrap rounded-full bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-600 hover:bg-sky-500/20">{x.type}</button> : <span className="text-[11px] text-slate-500">—</span>}</td>
+            <td className="px-3 py-2">{x.type && x.type !== 'No type' ? <button type="button" onClick={() => setType(x.type)} className="whitespace-nowrap rounded-full bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-600 hover:bg-sky-500/20">{x.type}</button> : <span className="text-[11px] text-slate-500">—</span>}
+              {x.suggested && x.suggested !== 'Other' && x.suggested !== x.type && <button type="button" onClick={() => setSuggested(x.suggested)} title="Suggested from the subject and tags; Freshdesk is not changed"
+                className="mt-1 block whitespace-nowrap rounded-full border border-dashed border-amber-400 px-2 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-50">looks like {x.suggested}</button>}</td>
             <td className="px-3 py-2"><span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${DONE_CODES.includes(x.status_code) ? 'bg-emerald-500/10 text-emerald-600' : 'bg-amber-500/10 text-amber-600'}`}>{x.status}</span></td>
             <td className="px-3 py-2 text-slate-400">{x.priority}</td>
             <td className="whitespace-nowrap px-3 py-2 text-slate-400">{day(x.opened_at)}</td>

@@ -360,6 +360,29 @@ NO_TYPE = 'No type'
 UNASSIGNED = 'Unassigned'
 
 
+# A suggested area for each ticket, from words in its type, tags and subject. Checked in
+# order; the first area with a match wins. A suggestion only: it never changes Freshdesk.
+SUGGEST_RULES = (
+    ('Microsoft 365', ('microsoft 365', 'office 365', 'o365', 'm365', 'outlook', 'exchange', 'mailbox', 'teams', 'sharepoint',
+                       'onedrive', 'intune', 'office license', 'licence', 'license', 'shared mailbox', 'distribution list', 'mfa')),
+    ('Azure', ('azure', 'virtual machine', ' vm', 'vm ', 'subscription', 'resource group', 'storage account', 'blob', 'aks', 'kubernetes',
+               'app service', 'web app', 'function app', 'sql database', 'sql server', 'vnet', 'vpn gateway', 'firewall', 'load balancer',
+               'backup vault', 'recovery services', 'site recovery', 'asr', 'key vault', 'avd', 'virtual desktop', 'entra', 'azure ad', 'cosmos')),
+    ('AWS', ('aws', 'amazon web services', 'ec2', ' s3', 'route 53', 'cloudfront')),
+    ('Google Workspace', ('google workspace', 'g suite', 'gsuite', 'gmail')),
+    ('Billing', ('invoice', 'billing', 'payment', 'credit note', 'quotation', 'renewal', 'purchase order')),
+)
+OTHER = 'Other'
+
+
+def suggest_of(row, tags=None):
+    text = ' ' + ' '.join([row.get('type') or '', ' '.join(tags if tags is not None else tags_of(row)), row.get('subject') or '']).lower() + ' '
+    for area, words in SUGGEST_RULES:
+        if any(w in text for w in words):
+            return area
+    return OTHER
+
+
 def type_of(row):
     """The Freshdesk ticket Type (e.g. Azure, O365, M365), or 'No type'."""
     return (row.get('type') or '').strip() or NO_TYPE
@@ -408,7 +431,7 @@ def ticket_report(rows, names, start, end, today=None, keep_all=False):
             age = (today - opened.date()).days if opened and is_open else None
             listed.append({'id': r['ticket_id'], 'customer_id': r['customer_id'], 'customer': (r.get('company') or names.get('', '')) if not r['customer_id'] else names.get(r['customer_id'], ''), 'company': r.get('company') or '', 'subject': r['subject'],
                            'status': r['status'], 'status_code': r['status_code'], 'priority': r['priority'], 'priority_code': r['priority_code'], 'type': type_of(r),
-                           'requester': r['requester'], 'agent': r.get('agent') or '', 'tags': tags_of(r), 'opened_at': r['opened_at'], 'resolved_at': r['resolved_at'] if not is_open else '',
+                           'requester': r['requester'], 'agent': r.get('agent') or '', 'tags': tags_of(r), 'suggested': suggest_of(r), 'opened_at': r['opened_at'], 'resolved_at': r['resolved_at'] if not is_open else '',
                            'resolution_hours': _hours(opened, done) if not is_open else None, 'open_days': age, 'url': r['url'],
                            'in_range': made_in or done_in})
     customers = [{**{k: v for k, v in c.items() if k != 'hours'}, 'avg_resolution_hours': _avg(c['hours'])}
@@ -431,6 +454,7 @@ def ticket_report(rows, names, start, end, today=None, keep_all=False):
 @router.get('/crm/tickets/report')
 async def tickets_report(start: date, end: date, customer_id: str = '', ticket_type: str = Query('', alias='type', max_length=120),
                          requester: str = Query('', max_length=200), agent: str = Query('', max_length=200), tag: str = Query('', max_length=120),
+                         suggested: str = Query('', max_length=60),
                          user=Depends(get_current_user), db=Depends(get_db)):
     """Ticket counts for a period: created, resolved, open now, resolution times; by month, customer and priority."""
     if end < start:
@@ -477,12 +501,15 @@ async def tickets_report(start: date, end: date, customer_id: str = '', ticket_t
         rows = [r for r in rows if (r.get('agent') or '') == (agent if agent != UNASSIGNED else '')]
     if tag:
         rows = [r for r in rows if tag in tags_of(r)]
+    if suggested:
+        rows = [r for r in rows if suggest_of(r) == suggested]
     report = ticket_report(rows, names, start, end)
     report['type_options'] = all_types
     report['requester_options'] = options(t['requester'] for t in in_period)
     report['agent_options'] = options(t['agent'] or UNASSIGNED for t in in_period)
     report['tag_options'] = options(x for t in in_period for x in t['tags'])
-    report.update({'type': ticket_type, 'requester': requester, 'agent': agent, 'tag': tag})
+    report['suggested_options'] = options(t['suggested'] for t in in_period)
+    report.update({'type': ticket_type, 'requester': requester, 'agent': agent, 'tag': tag, 'suggested': suggested})
     linked = [c for c in customers if c['crm_account_id'] and (not customer_id or c['id'] == customer_id)]
     async with db.execute('SELECT COUNT(DISTINCT ticket_id) FROM billing_crm_tickets WHERE owner_id=?', (owner,)) as cursor:
         stored = (await cursor.fetchone())[0]

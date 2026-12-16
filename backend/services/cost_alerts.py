@@ -836,4 +836,4 @@ async def run_forever(db_path=None):
             raise
         except Exception:  # noqa: BLE001
             log.exception('cost sync loop failed')
-        await asyncio.sleep(max(1, int(settings.COST_SYNC_HOURS or 6)) * 3600)
+        await asyncio.sleep(max(5, int(settings.COST_SYNC_MINUTES or 15)) * 60)

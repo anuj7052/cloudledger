@@ -64,7 +64,7 @@ async def get_alerts(user=Depends(get_current_user), db: aiosqlite.Connection = 
         'events': events,
         'mail_ready': bool(await workspace_config.mail_sender(owner)),
         'running': owner in cost_alerts._running,
-        'sync_hours': max(1, int(settings.COST_SYNC_HOURS or 6)),
+        'sync_minutes': max(5, int(settings.COST_SYNC_MINUTES or 15)),
     }
 
 

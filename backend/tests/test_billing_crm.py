@@ -308,7 +308,7 @@ async def test_ticket_report_filters_by_requester_agent_and_tag(db):  # noqa: F8
     start, end = date(2026, 4, 1), date(2026, 4, 30)
 
     async def report(**kw):
-        args = {'customer_id': '', 'ticket_type': '', 'requester': '', 'agent': '', 'tag': '', **kw}
+        args = {'customer_id': '', 'ticket_type': '', 'requester': '', 'agent': '', 'tag': '', 'suggested': '', **kw}
         return await routes.tickets_report(start, end, user=USER, db=db, **args)
     every = await report()
     assert every['requester_options'] == [{'value': 'Ravi', 'count': 2}, {'value': 'Meera', 'count': 1}]
@@ -388,10 +388,18 @@ async def test_workspace_read_stores_tickets_of_unlinked_companies(db, monkeypat
     async with db.execute("SELECT COUNT(*), MIN(company) FROM billing_crm_tickets WHERE owner_id=1 AND customer_id=''") as cur:
         n, company = await cur.fetchone()
     assert n == 125 and company == 'Zenith Labs'   # Acme's (company 9) are left to Acme's own sync
-    report = await routes.tickets_report(date(2026, 4, 1), date(2026, 6, 30), customer_id=routes.UNLINKED, ticket_type='', requester='', agent='', tag='', user=USER, db=db)
+    report = await routes.tickets_report(date(2026, 4, 1), date(2026, 6, 30), customer_id=routes.UNLINKED, ticket_type='', requester='', agent='', tag='', suggested='', user=USER, db=db)
     assert report['totals']['created'] == 125 and report['tickets'][0]['customer'] == 'Zenith Labs'
     assert report['sync']['stored'] == 125 and report['sync']['all_read']
     # the next run reads only changes
     fake_fd.calls = 0
     await routes.sync_workspace_tickets(db, 1)
     assert fake_fd.calls == 1  # only the last 10 minutes are read again
+
+
+def test_tickets_get_a_suggested_area():
+    assert routes.suggest_of({'subject': 'Outlook not syncing shared mailbox'}) == 'Microsoft 365'
+    assert routes.suggest_of({'subject': 'VM is not starting in production'}) == 'Azure'
+    assert routes.suggest_of({'subject': 'Please share', 'tags': '["azure"]'}) == 'Azure'
+    assert routes.suggest_of({'subject': 'Invoice for October'}) == 'Billing'
+    assert routes.suggest_of({'subject': 'Hello'}) == 'Other'

@@ -136,7 +136,9 @@ class Settings(BaseSettings):
     # workspace without anyone having to add them: "tenant-id=Name;tenant-id=Name".
     COST_READER_TENANTS: str = ""
     # How often daily cost per resource is read for every tenant (cost alerts).
-    COST_SYNC_HOURS: int = 6
+    # How often costs and resource changes are read from Azure (minutes). Reads are free;
+    # Azure itself refreshes cost figures a few times a day.
+    COST_SYNC_MINUTES: int = 15
     # Team members per workspace; 0 means no limit.
     TEAM_MEMBER_LIMIT: int = 0
 
