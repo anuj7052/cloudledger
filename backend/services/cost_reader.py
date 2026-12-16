@@ -133,6 +133,10 @@ async def _vault_listed() -> tuple:
     url = settings.COST_READER_VAULT_URL or settings.FRESHSALES_VAULT_URL
     values, tags, errors = await crm_vault.read_named(
         url, names=[settings.COST_READER_TENANTS_SECRET], prefix=settings.COST_READER_TENANT_PREFIX)
+    if not settings.COST_READER_VAULT_URL:
+        # Borrowing the CRM vault is a best effort: no list there is not a problem
+        # worth showing. Warnings appear once a vault is set up for the list.
+        errors = []
     found = {}
     for name, value in values.items():
         part = parse_tenants(value)
