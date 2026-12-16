@@ -338,30 +338,47 @@ async def sync_owner(db, owner, user, include_signed_in=False):
         except Exception as err:  # noqa: BLE001
             summary['errors'].append(f'{name}: {friendly_error(err)}')
             continue
-        summary['tenants'] += 1
-        if include_signed_in or await _monthly_due(db, owner, t.tenant_id):
-            # The monthly figures (All tenants, Azure billed on each bill) are
-            # kept fresh at the same time, once a day.
-            from routers.estate import refresh_tenant
-            try:
-                await asyncio.wait_for(refresh_tenant(db, owner, user, t), timeout=600)
-            except Exception as err:  # noqa: BLE001
-                summary['errors'].append(f'{name} (monthly): {friendly_error(err)}')
-        for s in subs:
-            sid = s.get('subscriptionId')
-            sname = s.get('displayName') or sid
-            try:
-                await sync_subscription(db, owner, t.tenant_id, name, sid, sname, token)
-                summary['subscriptions'] += 1
-                if watch:
-                    await sync_changes(db, owner, t.tenant_id, name, sid, sname, token)
-                    await db.commit()
-            except Exception as err:  # noqa: BLE001
-                await _mark(db, owner, t.tenant_id, sid, name, sname, friendly_error(err))
-                await db.commit()
-                summary['errors'].append(f'{name} / {sname}: {friendly_error(err)}')
+        try:
+            # One slow tenant must not hold up the others in the same run.
+            await asyncio.wait_for(_sync_tenant(db, owner, user, t, name, token, subs, watch, include_signed_in, summary),
+                                   timeout=TENANT_TIMEOUT)
+        except TimeoutError:
+            # Drop the half-written subscription; those already saved stay.
+            await db.rollback()
+            summary['errors'].append(f'{name}: took longer than {TENANT_TIMEOUT // 60} minutes; the rest is read next run.')
     summary['alerts'] = await check_owner(db, owner)
     return summary
+
+
+TENANT_TIMEOUT = 900
+
+
+async def _sync_tenant(db, owner, user, t, name, token, subs, watch, include_signed_in, summary):
+    from services.cost_client import friendly_error
+    summary['tenants'] += 1
+    if include_signed_in or await _monthly_due(db, owner, t.tenant_id):
+        # The monthly figures (All tenants, Azure billed on each bill) are
+        # kept fresh at the same time, once a day.
+        from routers.estate import refresh_tenant
+        try:
+            await asyncio.wait_for(refresh_tenant(db, owner, user, t), timeout=600)
+        except Exception as err:  # noqa: BLE001
+            summary['errors'].append(f'{name} (monthly): {friendly_error(err)}')
+    for s in subs:
+        sid = s.get('subscriptionId')
+        sname = s.get('displayName') or sid
+        try:
+            await sync_subscription(db, owner, t.tenant_id, name, sid, sname, token)
+            await db.commit()  # each subscription is saved as soon as it is read
+            summary['subscriptions'] += 1
+            if watch:
+                await sync_changes(db, owner, t.tenant_id, name, sid, sname, token)
+                await db.commit()
+        except Exception as err:  # noqa: BLE001
+            await db.rollback()  # never keep a half-replaced subscription
+            await _mark(db, owner, t.tenant_id, sid, name, sname, friendly_error(err))
+            await db.commit()
+            summary['errors'].append(f'{name} / {sname}: {friendly_error(err)}')
 
 
 # ── Resource changes (Activity Log) ─────────────────────────────────────────
@@ -445,7 +462,7 @@ async def sync_changes(db, owner, tenant_id, tenant_name, sub_id, sub_name, toke
     return added
 
 
-MONTHLY_EVERY_HOURS = 20
+MONTHLY_EVERY_HOURS = 4  # Azure refreshes cost figures a few times a day
 
 
 async def _monthly_due(db, owner, tenant_id):
@@ -812,6 +829,15 @@ async def _owners(db):
 
 
 async def run_once(db_path=None):
+    from services import cost_reader
+    try:
+        # Customers added to Key Vault, or whose admin approved the app since the
+        # last run, are picked up here and read in this same run.
+        found = await cost_reader.discover()
+        if found:
+            log.info('cost-reader tenants approved', extra={'tenants': len(found)})
+    except Exception:  # noqa: BLE001
+        log.exception('cost-reader discovery failed')
     db = await db_module.connect(db_path)
     try:
         await ensure(db)
@@ -821,7 +847,7 @@ async def run_once(db_path=None):
             _running.add(owner)
             try:
                 user = {'account_id': owner, 'tenant_id': '', 'actor_id': owner}
-                result = await asyncio.wait_for(sync_owner(db, owner, user), timeout=1800)
+                result = await asyncio.wait_for(sync_owner(db, owner, user), timeout=3 * 3600)
                 log.info('cost sync done', extra={'owner': owner, 'subscriptions': result['subscriptions'], 'alerts': result['alerts']})
             except Exception:  # noqa: BLE001
                 log.exception('cost sync failed', extra={'owner': owner})
@@ -833,11 +859,16 @@ async def run_once(db_path=None):
 
 async def run_forever(db_path=None):
     await asyncio.sleep(90)  # let the app finish starting
+    loop = asyncio.get_running_loop()
     while True:
+        started = loop.time()
         try:
             await run_once(db_path)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
             log.exception('cost sync loop failed')
-        await asyncio.sleep(max(5, int(settings.COST_SYNC_MINUTES or 15)) * 60)
+        # Start every COST_SYNC_MINUTES from the start of the last run, not from its
+        # end, so the reads stay on a steady 15-minute beat however long one takes.
+        every = max(5, int(settings.COST_SYNC_MINUTES or 15)) * 60
+        await asyncio.sleep(max(60, every - (loop.time() - started)))

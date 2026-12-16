@@ -98,6 +98,8 @@ export default function AddCostReaderModal({ onClose }) {
           {form.tenant_id && !valid && <p className="text-xs text-red-500">Tenant ID must be a GUID.</p>}
           {error && <p className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700">{error}</p>}
 
+          <Discovery info={status.discovery} />
+
           <div className="rounded-lg bg-slate-800 p-3 text-xs leading-relaxed text-slate-400 space-y-2">
             <p className="flex gap-2"><ShieldCheck className="h-4 w-4 shrink-0 text-emerald-500" />
               The app signs in with its own managed identity. Access is read-only (costs and resources); nothing in the customer&apos;s tenant is changed.
@@ -130,6 +132,33 @@ function Field({ label, value, onChange, placeholder, mono }) {
         placeholder={placeholder}
         className={`w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white placeholder-slate-600 focus:outline-none focus:border-[#ea580c] ${mono ? 'font-mono' : ''}`}
       />
+    </div>
+  );
+}
+
+/** Customers listed in Key Vault are connected on their own once approved. */
+function Discovery({ info }) {
+  if (!info) return null;
+  const waiting = info.waiting || [];
+  return (
+    <div className="rounded-lg border border-slate-700 p-3 text-xs leading-relaxed text-slate-400 space-y-1.5">
+      <p>
+        Customers listed in Key Vault are connected automatically and read every 15 minutes.
+        {info.checked_at ? ` ${info.approved} approved right now.` : ' First check runs shortly after the app starts.'}
+      </p>
+      {waiting.length > 0 && (
+        <div>
+          <p className="font-medium text-slate-300">Waiting for their admin to approve ({waiting.length})</p>
+          <ul className="mt-1 space-y-0.5">
+            {waiting.slice(0, 20).map(w => (
+              <li key={w.tenant_id} className="truncate" title={w.reason}>
+                {w.name || 'Unnamed'} <span className="font-mono text-[11px] text-slate-500">{w.tenant_id}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {(info.errors || []).map(e => <p key={e} className="text-amber-500">{e}</p>)}
     </div>
   );
 }

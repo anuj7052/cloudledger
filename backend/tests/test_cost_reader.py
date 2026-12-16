@@ -55,8 +55,10 @@ def reader(monkeypatch):
     FakeClient.calls = []
     FakeClient.token_status, FakeClient.token_body = 200, {'access_token': 'customer-token', 'expires_in': 3600}
     cost_reader._cache.clear()
+    cost_reader._found.update(at=0.0, approved={}, waiting={}, errors=[], names={})
     yield
     cost_reader._cache.clear()
+    cost_reader._found.update(at=0.0, approved={}, waiting={}, errors=[], names={})
 
 
 async def test_token_uses_the_managed_identity_as_assertion(reader):
@@ -125,7 +127,7 @@ def test_other_workspaces_cannot_use_foetrons_identity(client, two_customers, re
     monkeypatch.setattr(workspace_config, 'is_home', not_home)
     client.act_as(identity(two_customers['bob'], BOB_OID, BOB_TENANT))
     assert client.get('/api/v1/tenants/cost-reader').json() == {
-        'configured': True, 'allowed': False, 'app_id': '', 'consent_url': ''}
+        'configured': True, 'allowed': False, 'app_id': '', 'consent_url': '', 'discovery': None}
     r = client.post('/api/v1/tenants/cost-reader', json={'tenant_id': CUSTOMER})
     assert r.status_code == 403
     assert FakeClient.calls == []
@@ -192,3 +194,62 @@ async def test_resolver_accepts_approved_customer_for_home(isolated_db, two_cust
     with pytest.raises(HTTPException) as exc:
         await resolve_tenant_token(CUSTOMER, user, isolated_db)
     assert exc.value.status_code == 403
+
+
+OTHER = 'cccccccc-dddd-4eee-8fff-000000000000'
+WAITING = 'dddddddd-eeee-4fff-8000-111111111111'
+
+
+def test_parse_tenants_reads_every_shape():
+    assert cost_reader.parse_tenants(f'{CUSTOMER.upper()}=Customer A; Other Ltd, {OTHER}') == {
+        CUSTOMER: 'Customer A', OTHER: 'Other Ltd'}
+    assert cost_reader.parse_tenants(f'[{{"tenant_id": "{CUSTOMER}", "name": "A"}}, "{OTHER}"]') == {CUSTOMER: 'A', OTHER: ''}
+    assert cost_reader.parse_tenants(f'{{"{CUSTOMER}": "A"}}') == {CUSTOMER: 'A'}
+    assert cost_reader.parse_tenants(f'{{"tenants": [{{"tenantId": "{OTHER}", "displayName": "B"}}]}}') == {OTHER: 'B'}
+    assert cost_reader.parse_tenants('no ids here') == {}
+
+
+async def test_discover_reads_key_vault_and_keeps_only_approved(reader, monkeypatch):
+    from services import crm_vault
+    monkeypatch.setattr(settings, 'COST_READER_TENANTS', f'{CUSTOMER}=Customer A')
+    asked = {}
+
+    async def read_named(url, names=(), prefix=''):
+        asked.update(names=list(names), prefix=prefix)
+        return ({'cost-reader-tenants': f'{OTHER}', 'cost-reader-tenant-x': WAITING},
+                {'cost-reader-tenant-x': {'name': 'Waiting Co'}}, [])
+    monkeypatch.setattr(crm_vault, 'read_named', read_named)
+
+    async def token(tenant):
+        if tenant == WAITING:
+            raise cost_reader.CostReaderError("This customer's admin has not approved the cost-reader app yet.")
+        return f'tok-{tenant}'
+    monkeypatch.setattr(cost_reader, 'token', token)
+
+    async def name(access, tenant):
+        return 'Other Ltd' if tenant == OTHER else ''
+    monkeypatch.setattr(cost_reader, '_tenant_name', name)
+
+    approved = await cost_reader.discover()
+    assert asked == {'names': ['cost-reader-tenants'], 'prefix': 'cost-reader-tenant-'}
+    assert approved == {CUSTOMER: 'Customer A', OTHER: 'Other Ltd'}
+    assert cost_reader.preset() == {CUSTOMER: 'Customer A', OTHER: 'Other Ltd'}
+    info = cost_reader.discovery()
+    assert info['approved'] == 2 and [w['tenant_id'] for w in info['waiting']] == [WAITING]
+    assert info['waiting'][0]['name'] == 'Waiting Co' and 'not approved' in info['waiting'][0]['reason']
+
+
+async def test_vault_list_needs_permission_says_so(monkeypatch):
+    from services import crm_vault
+
+    async def tok():
+        return 'vault-token'
+    monkeypatch.setattr(crm_vault, '_token', tok)
+
+    class Denied(FakeClient):
+        async def get(self, url, headers=None, params=None):
+            return FakeResponse(403, {})
+    monkeypatch.setattr(crm_vault.httpx, 'AsyncClient', Denied)
+    values, tags, errors = await crm_vault.read_named('https://kv.vault.azure.net', names=['cost-reader-tenants'], prefix='p-')
+    assert values == {} and len(errors) == 2 and 'list' in errors[0]
+    assert await crm_vault.read_named('https://evil.example.com', names=['x']) == ({}, {}, [])

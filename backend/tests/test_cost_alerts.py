@@ -249,3 +249,43 @@ async def test_activity_log_without_permission_is_reported(isolated_db, two_cust
     await cost_alerts.sync_changes(isolated_db, owner, 't1', 'A', 's1', 'Prod', 'tok', now=t0 + timedelta(hours=6))
     async with isolated_db.execute('SELECT changes_error FROM cost_sync WHERE owner_id=?', (owner,)) as c:
         assert 'Reader' in (await c.fetchone())[0]
+
+
+async def test_every_tenant_is_read_and_a_slow_one_does_not_block_the_rest(isolated_db, two_customers, monkeypatch):
+    import asyncio
+    from models.schemas import TenantInfo
+    import routers.tenants as tenants_router
+    import services.azure_mgmt as mgmt
+    import services.token_resolver as resolver
+    owner = two_customers['alice']['id']
+    await cost_alerts.ensure(isolated_db)
+
+    async def tenants(user, db):
+        return [TenantInfo(tenant_id=t, tenant_name=t.upper(), source='cost_reader') for t in ('slow', 'fast1', 'fast2')]
+
+    async def token(tenant, user, db):
+        return f'tok-{tenant}'
+
+    async def subs(tok):
+        return [{'subscriptionId': f'{tok}-sub', 'displayName': 'Sub'}]
+    read = []
+
+    async def sync_sub(db, owner_, tenant, name, sid, sname, tok, today=None):
+        if tenant == 'slow':
+            await asyncio.sleep(5)
+        read.append(tenant)
+        return 1
+
+    async def due(*a):
+        return False
+    monkeypatch.setattr(tenants_router, 'get_tenants', tenants)
+    monkeypatch.setattr(resolver, 'resolve_tenant_token', token)
+    monkeypatch.setattr(mgmt, 'list_subscriptions', subs)
+    monkeypatch.setattr(cost_alerts, 'sync_subscription', sync_sub)
+    monkeypatch.setattr(cost_alerts, '_monthly_due', due)
+    monkeypatch.setattr(cost_alerts, 'TENANT_TIMEOUT', 0.2)
+    await cost_alerts.save_settings(isolated_db, owner, {'changes': False})
+    user = {'account_id': owner, 'tenant_id': '', 'actor_id': owner}
+    result = await cost_alerts.sync_owner(isolated_db, owner, user)
+    assert read == ['fast1', 'fast2'] and result['subscriptions'] == 2
+    assert any(e.startswith('SLOW: took longer') for e in result['errors'])

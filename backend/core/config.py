@@ -135,6 +135,12 @@ class Settings(BaseSettings):
     # Customer tenants that approved the cost-reader app, listed for Foetron's
     # workspace without anyone having to add them: "tenant-id=Name;tenant-id=Name".
     COST_READER_TENANTS: str = ""
+    # More approved customers can be listed in Key Vault, so new ones are picked up
+    # without a deploy: one secret holding the list, and/or one secret per tenant
+    # whose name starts with the prefix. Vault defaults to FRESHSALES_VAULT_URL.
+    COST_READER_VAULT_URL: str = ""
+    COST_READER_TENANTS_SECRET: str = "cost-reader-tenants"
+    COST_READER_TENANT_PREFIX: str = "cost-reader-tenant-"
     # How often daily cost per resource is read for every tenant (cost alerts).
     # How often costs and resource changes are read from Azure (minutes). Reads are free;
     # Azure itself refreshes cost figures a few times a day.

@@ -112,6 +112,9 @@ async def cost_reader_status(current_user: dict = Depends(get_current_user)):
         "allowed": allowed,
         "app_id": cost_reader.app_id() if ready and allowed else "",
         "consent_url": cost_reader.consent_url() if allowed else "",
+        # Tenants listed in Key Vault: how many are approved and read every run,
+        # and which still wait for their admin (ids and names only).
+        "discovery": cost_reader.discovery() if ready and allowed else None,
     }
 
 

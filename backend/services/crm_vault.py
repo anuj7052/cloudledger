@@ -21,8 +21,8 @@ _state = {'at': 0.0, 'keys': {}, 'error': ''}
 _lock = asyncio.Lock()
 
 
-def vault_url():
-    url = (settings.FRESHSALES_VAULT_URL or '').strip().rstrip('/')
+def vault_url(value=None):
+    url = ((settings.FRESHSALES_VAULT_URL if value is None else value) or '').strip().rstrip('/')
     parsed = urlparse(url)
     if not url or parsed.scheme != 'https' or not (parsed.hostname or '').endswith('.vault.azure.net'):
         return ''
@@ -98,3 +98,54 @@ def error():
 def expire():
     """Force a fresh read from Key Vault on the next call (e.g. after a refused key)."""
     _state['at'] = 0.0
+
+
+async def read_named(url, names=(), prefix=''):
+    """{secret name: value} for the named secrets and every secret starting with prefix.
+
+    Returns (values, tags, errors). A secret the app may not read, or a vault it
+    may not list, is an error in plain words; values are never logged.
+    """
+    base = vault_url(url)
+    if not base:
+        return {}, {}, []
+    values, tags, errors = {}, {}, []
+    try:
+        token = await _token()
+        async with httpx.AsyncClient(timeout=15) as client:
+            wanted = [n for n in names if n]
+            if prefix:
+                listed, link = [], f'{base}/secrets'
+                params = {'api-version': API_VERSION, 'maxresults': 25}
+                for _ in range(40):
+                    r = await client.get(link, params=params, headers={'Authorization': f'Bearer {token}'})
+                    if r.status_code in (401, 403):
+                        errors.append('The app may not list the secrets in Key Vault (needs "Key Vault Secrets User" on the vault).')
+                        break
+                    r.raise_for_status()
+                    body = r.json()
+                    listed += body.get('value') or []
+                    link, params = body.get('nextLink'), None
+                    if not link:
+                        break
+                for item in listed:
+                    name = (item.get('id') or '').rstrip('/').split('/')[-1]
+                    if name.startswith(prefix) and (item.get('attributes') or {}).get('enabled', True):
+                        tags[name] = item.get('tags') or {}
+                        if name not in wanted:
+                            wanted.append(name)
+            for name in wanted:
+                try:
+                    values[name] = await _secret(client, base, token, name)
+                except LookupError:
+                    if name in names:
+                        continue  # the list secret is optional
+                    errors.append(f'Key Vault has no secret named "{name}".')
+                except PermissionError as e:
+                    errors.append(str(e))
+    except (PermissionError, httpx.HTTPError, KeyError, ValueError, OSError) as e:
+        errors.append(str(e) if isinstance(e, PermissionError) else 'Key Vault could not be reached.')
+    if any(n in values for n in names):
+        # The list secret was read, so not being allowed to list the vault is fine.
+        errors = [e for e in errors if 'list the secrets' not in e]
+    return values, tags, errors
