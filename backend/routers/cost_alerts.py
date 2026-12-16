@@ -111,8 +111,7 @@ async def put_subscription(tenant_id: str, subscription_id: str, body: SubBody,
 
 
 async def _refresh(owner, user):
-    db = await aiosqlite.connect(db_module.DB_PATH)
-    db.row_factory = aiosqlite.Row
+    db = await db_module.connect()
     try:
         await cost_alerts.ensure(db)
         await asyncio.wait_for(cost_alerts.sync_owner(db, owner, user, include_signed_in=True), timeout=1800)

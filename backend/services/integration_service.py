@@ -152,7 +152,7 @@ async def consume(db: aiosqlite.Connection, integration_id: Optional[int], label
     day = _today()
     await db.execute(
         """INSERT INTO integration_usage (integration_id, day, calls) VALUES (?, ?, 1)
-           ON CONFLICT (integration_id, day) DO UPDATE SET calls = calls + 1""",
+           ON CONFLICT (integration_id, day) DO UPDATE SET calls = integration_usage.calls + 1""",
         (integration_id, day),
     )
     await db.commit()

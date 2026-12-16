@@ -9,6 +9,8 @@ list nor edit another's endpoints even by guessing an id.
 from typing import List
 
 import aiosqlite
+
+from core.db import INTEGRITY_ERRORS
 from fastapi import APIRouter, Depends, HTTPException
 
 from auth.dependencies import get_current_user, require_workspace_admin
@@ -44,7 +46,7 @@ async def create_integration(
         return await integration_service.create_integration(
             db, current_user["account_id"], body.model_dump()
         )
-    except aiosqlite.IntegrityError:
+    except INTEGRITY_ERRORS:
         raise HTTPException(
             status_code=409,
             detail=f'You already have an integration named "{body.label}".',
@@ -68,7 +70,7 @@ async def update_integration(
         updated = await integration_service.update_integration(
             db, current_user["account_id"], integration_id, body.model_dump(exclude_unset=True)
         )
-    except aiosqlite.IntegrityError:
+    except INTEGRITY_ERRORS:
         raise HTTPException(status_code=409, detail="That name is already in use.")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None

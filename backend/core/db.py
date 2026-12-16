@@ -4,6 +4,18 @@ from core.config import settings
 
 DB_PATH = settings.DB_PATH
 
+
+def _integrity_errors():
+    try:
+        import asyncpg
+        return (aiosqlite.IntegrityError, asyncpg.IntegrityConstraintViolationError)
+    except ImportError:  # pragma: no cover
+        return (aiosqlite.IntegrityError,)
+
+
+# A duplicate or broken reference, from either engine.
+INTEGRITY_ERRORS = _integrity_errors()
+
 _SCHEMAS = {
     "users": """
         CREATE TABLE IF NOT EXISTS users (
@@ -656,12 +668,23 @@ _INDEXES = [
 ]
 
 
+def is_postgres(db) -> bool:
+    from core import pg
+    return isinstance(db, pg.Connection)
+
+
 async def _columns(db: aiosqlite.Connection, table: str) -> set[str]:
+    if is_postgres(db):
+        async with db.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=?", (table,)) as cursor:
+            return {row[0] for row in await cursor.fetchall()}
     async with db.execute(f"PRAGMA table_info({table})") as cursor:
         return {row[1] for row in await cursor.fetchall()}
 
 
 async def _table_exists(db: aiosqlite.Connection, table: str) -> bool:
+    if is_postgres(db):
+        async with db.execute("SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=?", (table,)) as cursor:
+            return await cursor.fetchone() is not None
     async with db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
     ) as cursor:
@@ -754,15 +777,49 @@ async def _init_postgres():
         await conn.close()
 
 
+def moved_marker() -> str:
+    return f"{settings.DB_PATH}.moved-to-postgres"
+
+
+async def copy_sqlite_once(log) -> str:
+    """On the first start on Postgres, copy the SQLite file in (all tables, counts checked).
+
+    Runs inside the app, so the data goes from this server's disk straight to the
+    database; only table names and row counts are logged. Returns what happened."""
+    from core import pg
+    if os.path.exists(moved_marker()):
+        return "already moved"
+    if not os.path.exists(settings.DB_PATH):
+        return "no sqlite file"
+    async with open_db() as db:
+        async with db.execute("SELECT COUNT(*) FROM users") as cursor:
+            in_pg = (await cursor.fetchone())[0]
+    if in_pg:
+        # Postgres already holds data (copied earlier, marker lost): never overwrite it.
+        with open(moved_marker(), "w") as f:
+            f.write("postgres already had data\n")
+        return "postgres already has data"
+    from scripts.migrate_to_postgres import migrate
+    await pg.close_pool()  # the copy uses its own connection
+    lines = []
+    code = await migrate(settings.DB_PATH, settings.DATABASE_URL, say=lines.append)
+    for line in lines:
+        log.info("sqlite to postgres: %s", line.strip())
+    if code != 0:
+        raise RuntimeError("SQLite to Postgres copy did not match; staying on SQLite")
+    with open(moved_marker(), "w") as f:
+        f.write("copied\n")
+    return "copied"
+
+
 async def init_db():
     from services.billing_schema import SCHEMAS as billing_schemas, INDEXES as billing_indexes
     from services.cost_notes_schema import SCHEMAS as note_schemas, INDEXES as note_indexes
-    if settings.DB_BACKEND == "postgres":
-        await _init_postgres()
-        return
-
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    async with aiosqlite.connect(DB_PATH) as db:
+    if settings.DB_BACKEND != "postgres":
+        os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    # One schema for both engines: the statements are SQLite's, and the Postgres
+    # connection translates table definitions as they run.
+    async with open_db() as db:
         await _add_missing_columns(db, "users", {
             "owner_id": "INTEGER REFERENCES users(id)",
             "phone": "TEXT NOT NULL DEFAULT ''",
@@ -827,10 +884,13 @@ async def init_db():
         await db.execute(_SCHEMAS["cost_cache"])
         for ddl in billing_schemas.values():
             await db.execute(ddl)
-        from services.billing_schema import MIGRATIONS as billing_migrations, relax_ledger_unique_sqlite
+        from services.billing_schema import MIGRATIONS as billing_migrations, POSTGRES_LEDGER_RELAX, relax_ledger_unique_sqlite
         for table, columns in billing_migrations.items():
             await _add_missing_columns(db, table, columns)
-        await relax_ledger_unique_sqlite(db, DB_PATH)
+        if is_postgres(db):
+            await db.execute(POSTGRES_LEDGER_RELAX)
+        else:
+            await relax_ledger_unique_sqlite(db, DB_PATH)
         for statement in billing_indexes:
             await db.execute(statement)
         for ddl in note_schemas.values():
@@ -845,6 +905,51 @@ async def init_db():
         await db.commit()
 
 
+class open_db:
+    """A connection outside a request (background jobs, startup), for either engine.
+
+        async with open_db() as db: ...
+
+    SQLite opens the file (or `path`); Postgres borrows a pooled connection."""
+
+    def __init__(self, path=None):
+        self.path = path
+        self._db = None
+        self._held = None
+
+    async def __aenter__(self):
+        if settings.DB_BACKEND == "postgres" and self.path in (None, DB_PATH, settings.DB_PATH):
+            from core import pg
+            self._held = await (await pg.pool(settings.DATABASE_URL)).acquire()
+            self._db = pg.Connection(self._held)
+            return self._db
+        self._db = await aiosqlite.connect(self.path or DB_PATH)
+        self._db.row_factory = aiosqlite.Row
+        return self._db
+
+    async def __aexit__(self, *exc):
+        if self._held is not None:
+            from core import pg
+            await self._db.discard()
+            await (await pg.pool(settings.DATABASE_URL)).release(self._held)
+        elif self._db is not None:
+            await self._db.close()
+        return False
+
+
+async def connect(path=None):
+    """Like `aiosqlite.connect` for code that closes the connection itself; Postgres hands back a
+    pooled connection whose close() returns it to the pool."""
+    if settings.DB_BACKEND == "postgres" and path in (None, DB_PATH, settings.DB_PATH):
+        from core import pg
+        p = await pg.pool(settings.DATABASE_URL)
+        raw = await p.acquire()
+        return pg.Connection(raw, release=lambda: p.release(raw))
+    db = await aiosqlite.connect(path or DB_PATH)
+    db.row_factory = aiosqlite.Row
+    return db
+
+
 async def get_db():
     """
     A connection for one request.
@@ -855,13 +960,15 @@ async def get_db():
     two variables moving at once when something goes wrong.
     """
     if settings.DB_BACKEND == "postgres":
-        from core import pg, pg_auth
+        from core import pg
 
-        raw = await pg_auth.connect(settings.DATABASE_URL)
-        try:
-            yield pg.Connection(raw)
-        finally:
-            await raw.close()
+        p = await pg.pool(settings.DATABASE_URL)
+        async with p.acquire() as raw:
+            conn = pg.Connection(raw)
+            try:
+                yield conn
+            finally:
+                await conn.discard()
         return
 
     async with aiosqlite.connect(DB_PATH) as db:

@@ -12,6 +12,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 import aiosqlite
+
+from core.db import open_db as db_open
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
@@ -70,6 +72,12 @@ def _ticket_values(owner, customer_id, t, stamp):
     return (owner, customer_id, int(t['id']), *[row.get(c) if c.endswith('_code') else str(row.get(c) or '')[:2000] for c in TICKET_COLUMNS], stamp)
 
 
+# Insert or replace one ticket, in SQL both SQLite and Postgres accept.
+TICKET_UPSERT = f"INSERT INTO billing_crm_tickets(owner_id,customer_id,ticket_id,{','.join(TICKET_COLUMNS)},synced_at) VALUES"
+TICKET_ON_CONFLICT = ("ON CONFLICT(owner_id,customer_id,ticket_id) DO UPDATE SET "
+                      + ','.join(f'{c}=excluded.{c}' for c in (*TICKET_COLUMNS, 'synced_at')))
+
+
 def tags_of(row):
     try:
         return [x for x in json.loads(row.get('tags') or '[]') if isinstance(x, str) and x.strip()]
@@ -86,7 +94,7 @@ async def index_tickets(db, owner, customer_id, data):
         return
     await db.execute('DELETE FROM billing_crm_tickets WHERE owner_id=? AND customer_id=?', (owner, customer_id))
     marks = ','.join('?' * (len(TICKET_COLUMNS) + 4))
-    await db.executemany(f"INSERT OR REPLACE INTO billing_crm_tickets(owner_id,customer_id,ticket_id,{','.join(TICKET_COLUMNS)},synced_at) VALUES({marks})",
+    await db.executemany(f"{TICKET_UPSERT}({marks}) {TICKET_ON_CONFLICT}",
                          [_ticket_values(owner, customer_id, t, stamp) for t in data.get('tickets') or []])
     for t in data.get('tickets') or []:
         await ticket_requests(db, owner, customer_id, t, t.get('subject') or '')
@@ -246,7 +254,7 @@ async def store_ticket(owner, customer, snap, ticket, db=None):
     if db is not None:
         stamp = snap.get('tickets_synced_at') or snap.get('synced_at') or ''
         marks = ','.join('?' * (len(TICKET_COLUMNS) + 4))
-        await db.execute(f"INSERT OR REPLACE INTO billing_crm_tickets(owner_id,customer_id,ticket_id,{','.join(TICKET_COLUMNS)},synced_at) VALUES({marks})",
+        await db.execute(f"{TICKET_UPSERT}({marks}) {TICKET_ON_CONFLICT}",
                          _ticket_values(owner, customer['id'], row, stamp))
 
 
@@ -525,8 +533,7 @@ async def sync_all(db_path, owner=None, full=False):
     """Incremental sync of every linked billing customer (all workspaces, or one),
     each with its own workspace's CRM keys; workspaces without keys are skipped."""
     done = 0
-    async with aiosqlite.connect(db_path) as db:
-        db.row_factory = aiosqlite.Row
+    async with db_open(db_path) as db:
         sql, args = "SELECT * FROM billing_customers WHERE crm_account_id<>''", ()
         if owner is not None:
             sql, args = sql + ' AND owner_id=?', (owner,)
@@ -601,11 +608,11 @@ async def sync_workspace_tickets(db, owner):
                 if moved:
                     await db.executemany("DELETE FROM billing_crm_tickets WHERE owner_id=? AND customer_id='' AND ticket_id=?",
                                          [(owner, int(t['id'])) for t in moved])
-                await db.executemany(f"INSERT OR REPLACE INTO billing_crm_tickets(owner_id,customer_id,ticket_id,{','.join(TICKET_COLUMNS)},synced_at) VALUES({marks})",
+                await db.executemany(f"{TICKET_UPSERT}({marks}) {TICKET_ON_CONFLICT}",
                                      [_ticket_values(owner, '', t, stamp) for t in keep])
                 last = max((t.get('updated_at') or '' for t in rows), default='')
                 await db.execute('INSERT INTO billing_crm_ticket_sync(owner_id,synced_until,synced_at,error) VALUES(?,?,?,?) '
-                                 "ON CONFLICT(owner_id) DO UPDATE SET synced_until=MAX(billing_crm_ticket_sync.synced_until, excluded.synced_until), synced_at=excluded.synced_at, error=''",
+                                 "ON CONFLICT(owner_id) DO UPDATE SET synced_until=CASE WHEN excluded.synced_until > billing_crm_ticket_sync.synced_until THEN excluded.synced_until ELSE billing_crm_ticket_sync.synced_until END, synced_at=excluded.synced_at, error=''",
                                  (owner, last, crm._now(), ''))
                 await db.commit()
                 count += len(rows)

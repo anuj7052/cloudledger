@@ -982,8 +982,8 @@ async def run_resize(
     resize, and telling the user it was would send them looking for the wrong
     problem.
     """
-    conn = await aiosqlite.connect(db_path)
-    conn.row_factory = aiosqlite.Row
+    from core import db as db_module
+    conn = await db_module.connect(db_path)
     steps = initial_steps()
 
     async def fail(step: str, reason: str, **extra: Any) -> None:

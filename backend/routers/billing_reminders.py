@@ -35,7 +35,7 @@ async def pending(db, owner, customer_id=''):
         rows = [dict(r) for r in await cursor.fetchall()]
     # Extra charges (implementation, migration, ...) with money still due count too.
     xsql = ("SELECT x.id,x.customer_id,x.period,x.invoice_number,x.amount AS customer_amount,x.charge_type,x.description,x.due_date,x.currency,c.name AS customer,c.contact_email, "
-            "(SELECT SUM(CAST(p.amount AS REAL)) FROM billing_extra_payments p WHERE p.owner_id=x.owner_id AND p.charge_id=x.id) AS received_amount "
+            "(SELECT SUM(CAST(p.amount AS DOUBLE PRECISION)) FROM billing_extra_payments p WHERE p.owner_id=x.owner_id AND p.charge_id=x.id) AS received_amount "
             "FROM billing_extra_charges x JOIN billing_customers c ON c.id=x.customer_id "
             "WHERE x.owner_id=? AND NOT EXISTS (SELECT 1 FROM billing_archives a WHERE a.owner_id=x.owner_id AND a.entity_type='customer' AND a.entity_id=x.customer_id)")
     async with db.execute(xsql + (' AND x.customer_id=?' if customer_id else ''), args) as cursor:

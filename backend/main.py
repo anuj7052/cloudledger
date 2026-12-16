@@ -5,6 +5,7 @@ Composition only: configuration, cross-cutting middleware, error handling and
 route mounting. Domain logic lives in `services/`, HTTP surfaces in `routers/`.
 """
 import logging
+import os
 import asyncio
 
 from pathlib import Path
@@ -118,7 +119,21 @@ def _verify_production_config() -> None:
 async def lifespan(app: FastAPI):
     configure_logging(json_output=settings.is_production)
     _verify_production_config()
-    await init_db()
+    if settings.DB_BACKEND == "postgres":
+        from core import db as core_db
+        try:
+            await init_db()
+            log.info("database: postgres (%s)", await core_db.copy_sqlite_once(log))
+        except Exception:
+            if os.path.exists(core_db.moved_marker()):
+                # The data lives in Postgres now; serving the old SQLite copy would split it.
+                log.exception("postgres is not reachable and the data has moved there")
+                raise
+            log.exception("postgres not ready; staying on sqlite")
+            settings.DB_BACKEND = "sqlite"
+            await init_db()
+    else:
+        await init_db()
 
     # Enforce the session retention policy on the way up.
     #
@@ -127,8 +142,8 @@ async def lifespan(app: FastAPI):
     # implemented -- it has been described. Startup is not a perfect trigger,
     # but it is a real one, and it runs on every deploy and every restart.
     try:
-        async with aiosqlite.connect(settings.DB_PATH) as db:
-            db.row_factory = aiosqlite.Row
+        from core.db import open_db
+        async with open_db() as db:
             removed = await user_sessions.purge_expired(db)
         if removed:
             log.info(
@@ -161,7 +176,8 @@ async def lifespan(app: FastAPI):
     # A background task rather than an external scheduler because this
     # deployment has none, and a backup policy that depends on infrastructure
     # which does not exist has been described rather than implemented.
-    backup_task = asyncio.create_task(backup.run_forever(settings.DB_PATH))
+    # On Postgres, Azure keeps the backups (point-in-time restore), so the file copy is SQLite-only.
+    backup_task = asyncio.create_task(backup.run_forever(settings.DB_PATH) if settings.DB_BACKEND != "postgres" else asyncio.sleep(0))
     mail_task = asyncio.create_task(billing_mail_import.run_forever(settings.DB_PATH))
     crm_task = asyncio.create_task(billing_crm.run_forever(settings.DB_PATH))
     from services import billing_blob as _billing_blob
@@ -176,6 +192,9 @@ async def lifespan(app: FastAPI):
         crm_task.cancel()
         move_task.cancel()
         cost_task.cancel()
+        if settings.DB_BACKEND == "postgres":
+            from core import pg
+            await pg.close_pool()
 
 
 app = FastAPI(

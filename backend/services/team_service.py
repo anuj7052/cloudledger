@@ -116,7 +116,7 @@ async def list_team(db: aiosqlite.Connection, owner_id: int) -> list[dict]:
 
     async with db.execute(
         "SELECT id, email, name, status, phone, created_at, last_login_at, login_count, "
-        "workspace_role FROM users WHERE owner_id = ? ORDER BY datetime(created_at)",
+        "workspace_role FROM users WHERE owner_id = ? ORDER BY created_at",
         (owner_id,),
     ) as cursor:
         for row in await cursor.fetchall():
@@ -138,7 +138,7 @@ async def list_team(db: aiosqlite.Connection, owner_id: int) -> list[dict]:
 
     async with db.execute(
         "SELECT id, email, created_at, role FROM team_invitations "
-        "WHERE owner_id = ? AND status = ? ORDER BY datetime(created_at)",
+        "WHERE owner_id = ? AND status = ? ORDER BY created_at",
         (owner_id, STATUS_PENDING),
     ) as cursor:
         for row in await cursor.fetchall():

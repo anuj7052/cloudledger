@@ -202,8 +202,8 @@ async def _watch(
 ) -> None:
     """Follow Azure until it settles, writing each verdict to the database."""
     waited = 0.0
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
+    from core.db import open_db
+    async with open_db(DB_PATH) as db:
         while waited < POLL_TIMEOUT_SECONDS:
             await asyncio.sleep(POLL_INTERVAL_SECONDS)
             waited += POLL_INTERVAL_SECONDS

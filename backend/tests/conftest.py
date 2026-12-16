@@ -5,7 +5,14 @@ Nothing here changes what the code does -- it resets the caches that the code
 deliberately keeps for the life of the process, so that one test's answer
 cannot become another test's starting point.
 """
+import os
+
 import pytest
+
+if os.environ.get("TEST_ON_POSTGRES"):
+    from tests import pg_mode
+    pg_mode.reset_database()
+    pg_mode.install()
 
 from services import azure_metrics
 

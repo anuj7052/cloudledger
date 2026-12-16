@@ -222,6 +222,8 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_billing_extra_owner ON billing_extra_charges(owner_id,customer_id,period)",
     "CREATE INDEX IF NOT EXISTS idx_billing_extra_payments ON billing_extra_payments(owner_id,charge_id)",
     "CREATE INDEX IF NOT EXISTS idx_billing_quotes ON billing_quotes(owner_id,customer_id)",
+    "CREATE INDEX IF NOT EXISTS idx_billing_tickets_id ON billing_crm_tickets(owner_id,ticket_id)",
+    "CREATE INDEX IF NOT EXISTS idx_billing_tickets_opened ON billing_crm_tickets(owner_id,opened_at)",
     "CREATE INDEX IF NOT EXISTS idx_billing_workloads_owner ON billing_workloads(owner_id,customer_id)",
     "CREATE INDEX IF NOT EXISTS idx_billing_ledger_owner ON billing_ledger(owner_id,customer_id,period)",
     "CREATE INDEX IF NOT EXISTS idx_billing_ledger_workload_period ON billing_ledger(owner_id,workload_id,period)",

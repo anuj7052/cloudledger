@@ -109,7 +109,11 @@ SCHEMAS = {
         sent_to TEXT NOT NULL DEFAULT '', sent_at TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL DEFAULT '', UNIQUE(owner_id, tenant_id, subscription_id, event_id))""",
 }
-INDEXES = ['CREATE INDEX IF NOT EXISTS idx_cost_daily_sub ON cost_daily(owner_id, tenant_id, subscription_id, day)']
+INDEXES = ['CREATE INDEX IF NOT EXISTS idx_cost_daily_sub ON cost_daily(owner_id, tenant_id, subscription_id, day)',
+           'CREATE INDEX IF NOT EXISTS idx_cost_changes_pending ON cost_resource_changes(owner_id, notified)',
+           'CREATE INDEX IF NOT EXISTS idx_cost_changes_recent ON cost_resource_changes(owner_id, at)',
+           'CREATE INDEX IF NOT EXISTS idx_cost_events_recent ON cost_alert_events(owner_id, day)',
+           'CREATE INDEX IF NOT EXISTS idx_cost_new_recent ON cost_new_resources(owner_id, day)']
 _running: set = set()
 
 
@@ -595,12 +599,13 @@ async def check_owner(db, owner, today=None, send=True):
                 for r in await new_resources(db, owner, s, day, cfg, days):
                     cursor = await db.execute(
                         'INSERT INTO cost_new_resources(owner_id,tenant_id,subscription_id,tenant_name,subscription_name,resource_id,service,day,'
-                        'amount,currency,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(owner_id,tenant_id,subscription_id,resource_id) DO NOTHING',
+                        'amount,currency,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(owner_id,tenant_id,subscription_id,resource_id) DO NOTHING RETURNING id',
                         (owner, s['tenant_id'], s['subscription_id'], s['tenant_name'], s['subscription_name'], r['resource_id'],
                          r['service'], day, round(r['amount'], 2), currency, now_iso()))
-                    if cursor.rowcount == 1:
+                    made = await cursor.fetchone()
+                    if made:
                         name = r['resource_id'].rsplit('/', 1)[-1] or r['resource_id']
-                        fresh.append({**s, 'id': cursor.lastrowid, 'day': day, 'resource': name, 'resource_id': r['resource_id'],
+                        fresh.append({**s, 'id': made[0], 'day': day, 'resource': name, 'resource_id': r['resource_id'],
                                       'service': r['service'], 'amount': round(r['amount'], 2), 'currency': currency})
                         await _note(db, owner, s['tenant_id'], s['subscription_id'], day, f"new:{s['subscription_id']}:{r['resource_id']}",
                                     f"New service started: {name} ({r['service'] or 'Azure'}) {money(r['amount'], currency)} on its first day", 'blue')
@@ -614,10 +619,10 @@ async def check_owner(db, owner, today=None, send=True):
             top = await top_resources(db, owner, s['tenant_id'], s['subscription_id'], day, cfg)
             cursor = await db.execute(
                 """INSERT INTO cost_alert_events(owner_id,tenant_id,subscription_id,tenant_name,subscription_name,day,amount,threshold,
-                   avg_daily,max_daily,currency,top,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   avg_daily,max_daily,currency,top,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
                 (owner, s['tenant_id'], s['subscription_id'], s['tenant_name'], s['subscription_name'], day, round(days[day], 2),
                  info['limit'], info['normal'], info['spike_amount'], currency, json.dumps(top), now_iso()))
-            new.append({**s, 'id': cursor.lastrowid, 'day': day, 'amount': round(days[day], 2), 'currency': currency,
+            new.append({**s, 'id': (await cursor.fetchone())[0], 'day': day, 'amount': round(days[day], 2), 'currency': currency,
                         'rule': info, 'top': top})
             await _note(db, owner, s['tenant_id'], s['subscription_id'], day, f"spike:{s['subscription_id']}:{day}",
                         f"Cost alert: {money(days[day], currency)} against limit {money(info['limit'], currency)}"
@@ -807,8 +812,7 @@ async def _owners(db):
 
 
 async def run_once(db_path=None):
-    db = await aiosqlite.connect(db_path or db_module.DB_PATH)
-    db.row_factory = aiosqlite.Row
+    db = await db_module.connect(db_path)
     try:
         await ensure(db)
         for owner in await _owners(db):

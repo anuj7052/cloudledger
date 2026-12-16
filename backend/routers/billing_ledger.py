@@ -329,7 +329,7 @@ async def export_ledger_csv(customer_id: str = '', user=Depends(get_current_user
     xwhere = 'AND x.customer_id=?' if customer_id else ''
     async with db.execute(
         "SELECT x.period, c.name, 'Extra: ' || x.charge_type || CASE WHEN x.description<>'' THEN ' - ' || x.description ELSE '' END, x.invoice_number, x.amount, x.distributor, x.distributor_invoice, x.distributor_amount, x.currency, x.amount_basis, "
-        "(SELECT CASE WHEN COUNT(*) THEN SUM(CAST(p.amount AS REAL)) END FROM billing_extra_payments p WHERE p.owner_id=x.owner_id AND p.charge_id=x.id), '' "
+        "(SELECT CASE WHEN COUNT(*) > 0 THEN SUM(CAST(p.amount AS DOUBLE PRECISION)) END FROM billing_extra_payments p WHERE p.owner_id=x.owner_id AND p.charge_id=x.id), '' "
         f"FROM billing_extra_charges x JOIN billing_customers c ON c.id=x.customer_id WHERE x.owner_id=? {xwhere}", args,
     ) as cursor:
         rows += [list(r) for r in await cursor.fetchall()]

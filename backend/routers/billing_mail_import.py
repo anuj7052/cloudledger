@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from typing import Literal
 
 import aiosqlite
+
+from core.db import open_db as db_open
 from urllib.parse import quote as _quote
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -447,8 +449,7 @@ def background_enabled():
 async def sync_all(db_path):
     """Import for every workspace that connected a mailbox, using an app token."""
     token = await importer.app_token(settings.BILLING_MAIL_TENANT_ID, settings.AZURE_CLIENT_ID, settings.AZURE_CLIENT_SECRET)
-    async with aiosqlite.connect(db_path) as db:
-        db.row_factory = aiosqlite.Row
+    async with db_open(db_path) as db:
         async with db.execute("SELECT owner_id, mailbox FROM billing_mail_sync WHERE mailbox<>'' AND connected=1") as cursor:
             boxes = [dict(r) for r in await cursor.fetchall()]
         for box in boxes:

@@ -205,13 +205,8 @@ async def _connect():
     reach the cost client would be a much larger change than the caching is.
     """
     if settings.DB_BACKEND == "postgres":
-        from core import pg, pg_auth
-
-        raw = await pg_auth.connect(settings.DATABASE_URL)
-        try:
-            yield pg.Connection(raw)
-        finally:
-            await raw.close()
+        async with db_module.open_db() as db:
+            yield db
         return
 
     # A short busy timeout rather than the default of zero: cost queries finish

@@ -35,9 +35,7 @@ def _home_tenants():
 
 
 async def _connect():
-    db = await aiosqlite.connect(db_module.DB_PATH)
-    db.row_factory = aiosqlite.Row
-    return db
+    return await db_module.connect()
 
 
 async def is_home(owner) -> bool:

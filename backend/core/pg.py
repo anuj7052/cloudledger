@@ -24,6 +24,11 @@ in portable SQL that both engines read the same way.
 """
 from __future__ import annotations
 
+import re
+
+_RETURNS_ROWS = re.compile(r"\s*(\(\s*)?(SELECT|WITH|VALUES)\b", re.I)
+_RETURNING = re.compile(r"\bRETURNING\b", re.I)
+
 
 def translate(sql: str) -> str:
     """
@@ -37,6 +42,36 @@ def translate(sql: str) -> str:
     quoted.
     """
     return _scan(sql)[0]
+
+
+_NAME = re.compile(r"(?<![:\w]):([A-Za-z_]\w*)")
+
+
+def _named(sql: str, params: dict):
+    """`:name` placeholders (outside quotes, never `::type` casts) as `?`, with the values in order."""
+    out, values, quote, i = [], [], None, 0
+    while i < len(sql):
+        ch = sql[i]
+        if quote:
+            if ch == quote:
+                quote = None
+            out.append(ch)
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        m = _NAME.match(sql, i) if ch == ":" and (i == 0 or sql[i - 1] not in ":") else None
+        if m and not sql.startswith("::", i):
+            out.append("?")
+            values.append(params[m.group(1)])
+            i = m.end()
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), tuple(values)
 
 
 def placeholder_count(sql: str) -> int:
@@ -169,6 +204,16 @@ class Cursor:
     async def fetchall(self):
         return self._rows
 
+    async def fetchmany(self, size=None):
+        rows, self._rows = self._rows[:size or 1], self._rows[size or 1:]
+        return rows
+
+    def __aiter__(self):
+        async def gen():
+            for row in self._rows:
+                yield row
+        return gen()
+
     async def __aenter__(self):
         return self
 
@@ -192,8 +237,10 @@ class Connection:
 
     row_factory = None
 
-    def __init__(self, conn):
+    def __init__(self, conn, release=None):
         self._conn = conn
+        self._release = release
+        self._tx = None
 
     def execute(self, sql: str, params=()) -> _Execution:
         # Deliberately not `async def`: the caller may `await` this or use it
@@ -201,6 +248,15 @@ class Connection:
         return _Execution(lambda: self._execute(sql, params))
 
     async def _execute(self, sql: str, params=()) -> Cursor:
+        if isinstance(params, dict):
+            # Named parameters (:name), as sqlite3 accepts: rewritten to positional ones.
+            sql, params = _named(sql, params)
+        head = sql.lstrip()[:30].upper()
+        if head.startswith("CREATE TABLE") or (head.startswith("ALTER TABLE") and " ADD COLUMN " in sql.upper()):
+            # Schema statements are written once, in SQLite's spelling, and shared by both engines.
+            sql = translate_schema(sql)
+            if " ADD COLUMN " in sql.upper() and " IF NOT EXISTS " not in sql.upper():
+                sql = sql.replace(" ADD COLUMN ", " ADD COLUMN IF NOT EXISTS ", 1).replace(" add column ", " ADD COLUMN IF NOT EXISTS ", 1)
         statement = translate(sql)
         args = tuple(params or ())
 
@@ -212,7 +268,33 @@ class Connection:
                 f"SQL expects {expected} parameter(s) but {len(args)} were given: {sql!r}"
             )
 
-        if statement.lstrip()[:6].upper() == "SELECT" or " RETURNING " in statement.upper():
+        word = statement.strip().rstrip(";").upper()
+        if word in ("BEGIN", "BEGIN TRANSACTION", "BEGIN IMMEDIATE"):
+            if self._tx is None:
+                self._tx = self._conn.transaction()
+                await self._tx.start()
+            return Cursor([])
+        if word in ("COMMIT", "END"):
+            await self.commit()
+            return Cursor([])
+        if word == "ROLLBACK":
+            await self.rollback()
+            return Cursor([])
+        reads = bool(_RETURNS_ROWS.match(statement))
+        if not reads and self._tx is None:
+            # Like SQLite: a write opens a transaction that lasts until commit();
+            # anything not committed is discarded when the connection is given back.
+            self._tx = self._conn.transaction()
+            await self._tx.start()
+        if self._tx is not None:
+            # A savepoint per statement, so an error the caller handles (a duplicate
+            # name, a table not created yet) does not void the rest of the transaction.
+            async with self._conn.transaction():
+                return await self._run(statement, args, reads)
+        return await self._run(statement, args, reads)
+
+    async def _run(self, statement, args, reads) -> Cursor:
+        if reads or _RETURNING.search(statement):
             # asyncpg has no `lastrowid`, so the five inserts that used to want
             # one now say RETURNING id and are read like any other query. That
             # is portable SQL rather than a driver feature, which is why the
@@ -224,14 +306,80 @@ class Connection:
         return Cursor([], _affected(status))
 
     async def executemany(self, sql: str, seq) -> Cursor:
-        await self._conn.executemany(translate(sql), [tuple(row) for row in seq])
+        rows = [tuple(row) for row in seq]
+        if rows:
+            if self._tx is None:
+                self._tx = self._conn.transaction()
+                await self._tx.start()
+            async with self._conn.transaction():
+                await self._conn.executemany(translate(sql), rows)
         return Cursor([])
 
     async def commit(self) -> None:
-        return None
+        if self._tx is not None:
+            tx, self._tx = self._tx, None
+            await tx.commit()
+
+    async def rollback(self) -> None:
+        if self._tx is not None:
+            tx, self._tx = self._tx, None
+            await tx.rollback()
+
+    async def discard(self) -> None:
+        """Throw away uncommitted work before the connection goes back to the pool."""
+        try:
+            await self.rollback()
+        except Exception:  # noqa: BLE001  (a broken connection is closed by the pool)
+            pass
 
     async def close(self) -> None:
-        await self._conn.close()
+        await self.discard()
+        if self._release is not None:
+            await self._release()
+            self._release = None
+        else:
+            await self._conn.close()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Connection pool
+#
+# Opening a Postgres connection costs a TLS handshake and an Entra sign-in, far
+# more than the query behind most requests. A small pool keeps a few open and
+# hands them out per request, which is what makes pages load fast. The pool asks
+# for a fresh Entra token whenever it opens a new connection.
+
+_pool = None
+_pool_key = None
+
+
+async def pool(dsn: str):
+    """The pool for `dsn` on the running event loop (one per loop, so tests and restarts never share one)."""
+    global _pool, _pool_key
+    import asyncio
+    key = (dsn, id(asyncio.get_running_loop()))
+    if _pool is not None and _pool_key != key:
+        _pool = None  # belongs to another loop or database; that loop closes it
+    if _pool is None:
+        import asyncpg
+        from core import pg_auth
+
+        async def password():
+            return await pg_auth.fetch_token()
+
+        token = await pg_auth.fetch_token()
+        _pool = await asyncpg.create_pool(
+            dsn, min_size=1, max_size=10, max_inactive_connection_lifetime=300,
+            command_timeout=120, **({"password": password} if token else {}))
+        _pool_key = key
+    return _pool
+
+
+async def close_pool():
+    global _pool, _pool_key
+    if _pool is not None:
+        await _pool.close()
+        _pool, _pool_key = None, None
 
 
 def _affected(status: str) -> int:

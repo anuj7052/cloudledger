@@ -134,7 +134,7 @@ async def list_users(
         params.append(status_filter)
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)
-    sql += " ORDER BY datetime(created_at) DESC"
+    sql += " ORDER BY created_at DESC"
 
     async with db.execute(sql, params) as cursor:
         rows = await cursor.fetchall()

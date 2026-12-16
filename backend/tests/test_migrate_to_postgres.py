@@ -156,3 +156,23 @@ async def test_a_count_mismatch_is_a_failure(source, target, monkeypatch, capsys
 
     assert await mig.migrate(source, target) == 1
     assert "MISMATCH users" in capsys.readouterr().out
+
+
+def test_values_are_converted_to_the_postgres_column_type():
+    from scripts.migrate_to_postgres import _coerce
+    assert _coerce('12', 'bigint') == 12 and _coerce('', 'bigint') is None and _coerce(3.0, 'bigint') == 3
+    assert _coerce('1.5', 'double precision') == 1.5 and _coerce(2, 'double precision') == 2.0
+    assert _coerce(3, 'text') == '3' and _coerce(None, 'text') is None
+
+
+async def test_every_table_is_copied_including_billing_and_cost_alerts(source, target):
+    from scripts.migrate_to_postgres import migrate
+    async with aiosqlite.connect(source) as db:
+        await db.execute("INSERT INTO billing_customers(id, owner_id, name) VALUES('c1', 10, 'Acme')")
+        await db.execute("INSERT INTO cost_daily(owner_id,tenant_id,subscription_id,day,resource_id,amount) VALUES(10,'t','s','2026-12-01','r','12.5')")
+        await db.commit()
+    lines = []
+    assert await migrate(source, target, say=lines.append) == 0
+    assert await _query(target, "SELECT name FROM billing_customers WHERE id='c1'") == 'Acme'
+    assert await _query(target, "SELECT amount FROM cost_daily") == 12.5
+    assert any('billing_customers: read 1, wrote 1' in line for line in lines)
