@@ -48,3 +48,43 @@ async def test_quote_lifecycle(db, monkeypatch):  # noqa: F811
         assert err.value.status_code == 404
     await quotes.delete_quote(old['id'], USER, db)
     assert len((await quotes.list_quotes(c['id'], USER, db))['items']) == 1
+
+
+@pytest.mark.asyncio
+async def test_boq_section_and_saved_plans_for_boq_vs_actual(db, monkeypatch):  # noqa: F811
+    files = {}
+
+    async def upload(owner, customer, period, kind, filename, content):
+        path = quotes.blob.blob_path(owner, customer, period, kind, filename)
+        files[path] = content
+        return {'id': path}
+
+    async def download(owner, customer, path):
+        return files[path]
+    monkeypatch.setattr(quotes.blob, 'upload', upload)
+    monkeypatch.setattr(quotes.blob, 'download', download)
+    acme = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme Retail'), USER, db)
+    other = await customer_routes.create_customer(customer_routes.CustomerInput(name='Beta Ltd'), USER, db)
+    boq = await quotes.create_quote(acme['id'], quotes.QuoteInput(number='B-1', title='Landing zone', kind='boq'), USER, db)
+    quote = await quotes.create_quote(other['id'], quotes.QuoteInput(number='Q-7', title='Backup', amount='12000'), USER, db)
+    assert boq['kind'] == 'boq' and quote['kind'] == 'quotation'
+    # an update that does not name the kind keeps it (status buttons send no kind)
+    kept = await quotes.update_quote(boq['id'], quotes.QuoteInput(number='B-1', title='Landing zone', status='accepted'), USER, db)
+    assert kept['kind'] == 'boq'
+    csv = b'Service category,Service type,Custom name,Region,Description,Estimated monthly cost\nCompute,Virtual Machines,vm1,Central India,D4s,"INR 5,000.00"\nStorage,Managed Disks,disk1,Central India,P20,"INR 1,000.00"\n'
+    await quotes.upload_quote_file(boq['id'], UploadFile(io.BytesIO(csv), filename='estimate.csv'), USER, db)
+    await db.execute("INSERT INTO billing_azure_links(owner_id,tenant_id,subscription_id,customer_id) VALUES(1,'t1','s1',?)", (acme['id'],))
+    await db.commit()
+
+    plans = await quotes.list_plans('t1', USER, db)
+    assert [p['id'] for p in plans['items']] == [boq['id'], quote['id']]   # linked customer first
+    assert plans['items'][0]['linked'] and plans['items'][0]['estimate'] and not plans['items'][1]['linked']
+    assert {c['name'] for c in plans['customers']} == {'Acme Retail', 'Beta Ltd'}
+
+    lines = await quotes.quote_plan(boq['id'], USER, db)
+    assert len(lines['items']) == 2 and lines['file_name'] == f"saved:{boq['id']}" and lines['name'].startswith('BOQ B-1')
+    amount = await quotes.quote_plan(quote['id'], USER, db)
+    assert amount['amount_only'] and amount['total_monthly'] == 12000
+    assert (await quotes.list_plans('', OTHER, db))['items'] == []
+    with pytest.raises(HTTPException):
+        await quotes.quote_plan(boq['id'], OTHER, db)

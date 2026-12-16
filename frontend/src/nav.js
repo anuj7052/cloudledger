@@ -1,5 +1,5 @@
 import {
-  Activity, AlertTriangle, BellRing, Boxes, ClipboardList, Cpu, FileCode, Gauge,
+  Activity, AlertTriangle, BellRing, BookOpen, Boxes, ClipboardList, Cpu, FileCode, Gauge,
   GitCompareArrows, KeyRound, LayoutDashboard, Lightbulb, Network,
   LifeBuoy, Plug, Scale,
   ReceiptText, Search, Server, Settings, Shield, ShieldAlert, Trash2,
@@ -42,6 +42,10 @@ export const SECTIONS = [
       {
         to: '/cost-alerts', label: 'Cost alerts', icon: BellRing,
         blurb: 'Daily cost per resource for every tenant and subscription, with a mail when a day goes above its usual level.',
+      },
+      {
+        to: '/day-book', label: 'Day book', icon: BookOpen,
+        blurb: 'Every note on why cost changed, day by day, with search.',
       },
       {
         to: '/boq', label: 'BOQ vs Actual', icon: ClipboardList,

@@ -1,13 +1,22 @@
-import { CalendarClock, FileCheck2, StickyNote } from 'lucide-react';
-import { isPoNote, noteColor, todayIso } from '../../utils/costNotes';
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { BookOpen, CalendarClock, ChevronDown, FileCheck2, StickyNote } from 'lucide-react';
+import { isPoNote, noteColor, shiftDay, todayIso } from '../../utils/costNotes';
+
+const OPEN_KEY = 'cost-notes-panel-open';
+const readOpen = () => { try { return localStorage.getItem(OPEN_KEY) === '1'; } catch { return false; } };
 
 /*
- * Highlighted notes for the period on screen: today's notes first, then every
- * note in the period (PO/BOQ ones tagged), so anyone can see why cost moved.
+ * Notes on why cost moved, closed until someone opens it. Only the last two
+ * days are listed here; every note stays in the Day book.
  */
-export default function PoNotes({ notes = [], names = {} }) {
-  if (!notes.length) return null;
+export default function PoNotes({ notes: all = [], names = {} }) {
+  const [open, setOpen] = useState(readOpen);
+  if (!all.length) return null;
   const today = todayIso();
+  const since = shiftDay(today, -1);
+  const notes = all.filter(n => n.note_date >= since && n.note_date <= today);
+  const toggle = () => setOpen(v => { try { localStorage.setItem(OPEN_KEY, v ? '0' : '1'); } catch { /* private window */ } return !v; });
   const day = d => new Date(`${d}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
   const todays = notes.filter(n => n.note_date === today);
   const rest = notes.filter(n => n.note_date !== today).sort((a, b) => b.note_date.localeCompare(a.note_date));
@@ -27,11 +36,21 @@ export default function PoNotes({ notes = [], names = {} }) {
     );
   };
   return (
-    <section className="rounded-2xl border-2 border-[#fdba74] bg-[#fff7ed] p-5" aria-labelledby="period-notes-title">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="period-notes-title" className="flex items-center gap-2 text-base font-semibold text-[#9a3412]"><StickyNote className="h-5 w-5" />Notes — why cost changed</h2>
-        <p className="text-xs text-[#9a3412]/80">{notes.length} note{notes.length === 1 ? '' : 's'} in this period{po ? ` · ${po} from PO / BOQ` : ''}</p>
+    <section className="rounded-2xl border-2 border-[#fdba74] bg-[#fff7ed] p-4" aria-labelledby="period-notes-title">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button type="button" onClick={toggle} aria-expanded={open} aria-controls="period-notes-body"
+          className="flex items-center gap-2 rounded-lg text-left text-base font-semibold text-[#9a3412] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ea580c]">
+          <ChevronDown className={`h-5 w-5 transition-transform ${open ? '' : '-rotate-90'}`} />
+          <StickyNote className="h-5 w-5" /><span id="period-notes-title">Notes — why cost changed</span>
+          <span className="rounded-full bg-[#ea580c] px-2 py-0.5 text-xs font-semibold text-[#ffffff]">{notes.length}</span>
+        </button>
+        <div className="flex items-center gap-3 text-xs text-[#9a3412]/80">
+          <span>{notes.length ? `${notes.length} in the last 2 days${po ? ` · ${po} from PO / BOQ` : ''}` : 'No notes in the last 2 days'}</span>
+          <Link to="/day-book" className="inline-flex items-center gap-1 font-semibold text-[#c2410c] hover:underline"><BookOpen className="h-3.5 w-3.5" />Day book — all notes</Link>
+        </div>
       </div>
+      {open && <div id="period-notes-body">
+      {!notes.length && <p className="mt-3 text-sm text-[#9a3412]/80">Nothing noted today or yesterday. Older notes are in the Day book.</p>}
       {todays.length > 0 && (
         <div className="mt-4">
           <h3 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[#c2410c]"><CalendarClock className="h-4 w-4" />Today ({todays.length})</h3>
@@ -39,11 +58,12 @@ export default function PoNotes({ notes = [], names = {} }) {
         </div>
       )}
       {rest.length > 0 && (
-        <details className="mt-4" open={rest.length <= 6}>
-          <summary className="cursor-pointer text-xs font-bold uppercase tracking-wide text-[#c2410c]"><FileCheck2 className="mr-1 inline h-4 w-4" />Earlier in this period ({rest.length})</summary>
-          <ol className="mt-2 space-y-2">{rest.map(n => <Item key={n.id} n={n} />)}</ol>
-        </details>
+        <div className="mt-4">
+          <h3 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[#c2410c]"><FileCheck2 className="h-4 w-4" />Yesterday ({rest.length})</h3>
+          <ol className="space-y-2">{rest.map(n => <Item key={n.id} n={n} />)}</ol>
+        </div>
       )}
+      </div>}
     </section>
   );
 }

@@ -55,7 +55,7 @@ export function CostStrip({ className = '' }) {
 }
 
 /** Pages that place the strip under their own title. */
-const INLINE = new Set(['/', '/explorer', '/boq', '/cost-alerts']);
+const INLINE = new Set(['/', '/explorer', '/boq', '/cost-alerts', '/day-book']);
 
 /**
  * Cost pages that don't render the strip themselves get it above their content.

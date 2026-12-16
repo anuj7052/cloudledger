@@ -30,6 +30,7 @@ const ActivityLog    = lazy(() => import('./pages/ActivityExplorer'));
 const Boq            = lazy(() => import('./pages/Boq'));
 const AllTenants     = lazy(() => import('./pages/AllTenants'));
 const CostAlerts     = lazy(() => import('./pages/CostAlerts'));
+const DayBook        = lazy(() => import('./pages/DayBook'));
 const AzureBilling = lazy(() => import('./pages/AzureBilling'));
 const BillingDashboard = lazy(() => import('./pages/BillingDashboard'));
 const BillingEntries = lazy(() => import('./pages/BillingEntries'));
@@ -302,6 +303,7 @@ function AppShell() {
             <Route path="/boq" element={<Boq />} />
             <Route path="/all-tenants" element={<AllTenants />} />
             <Route path="/cost-alerts" element={<CostAlerts />} />
+            <Route path="/day-book" element={<DayBook />} />
             <Route path="/azure-billing" element={<AzureBilling />} />
             <Route path="/azure-billing/settings" element={<AzureBilling />} />
             <Route path="/azure-billing/mapping" element={<AzureBilling />} />

@@ -39,6 +39,7 @@ class QuoteInput(BaseModel):
     status: Literal[STATUSES] = 'sent'
     notes: str = Field(default='', max_length=4000)
     service_id: str | None = Field(default=None, max_length=64)  # link to a PO / service; '' unlinks
+    kind: Literal['quotation', 'boq'] | None = None  # None on an update keeps it
 
 
 async def service_link(db, owner, customer_id, body, row):
@@ -61,11 +62,12 @@ class ConvertInput(BaseModel):
 def values(body):
     return {'number': body.number.strip(), 'quote_date': body.quote_date.isoformat() if body.quote_date else '', 'valid_until': body.valid_until.isoformat() if body.valid_until else '',
             'title': body.title.strip(), 'amount': None if body.amount is None else str(body.amount), 'currency': body.currency, 'amount_basis': body.amount_basis,
-            'status': body.status, 'notes': body.notes.strip()}
+            'status': body.status, 'notes': body.notes.strip(), **({'kind': body.kind} if body.kind else {})}
 
 
 def output(row, today=None):
     out = {k: row[k] for k in ('id', 'customer_id', *FIELDS, 'service_id', 'file_name', 'source', 'created_by', 'created_at', 'updated_at')}
+    out['kind'] = row['kind'] if 'kind' in row.keys() and row['kind'] else 'quotation'
     out['has_file'] = bool(row['file_path'])
     # A quote still open past its validity shows as expired.
     if out['status'] in ('draft', 'sent', 'received') and out['valid_until'] and out['valid_until'] < (today or date.today()).isoformat():
@@ -88,7 +90,7 @@ async def list_quotes(customer_id: str, user=Depends(get_current_user), db=Depen
         items = [output(r) for r in await cursor.fetchall()]
     totals = {}
     for q in items:
-        if q['amount'] is not None:
+        if q['amount'] is not None and q['kind'] == 'quotation':
             t = totals.setdefault(q['status'], Decimal(0))
             totals[q['status']] = t + Decimal(q['amount'])
     return {'items': items, 'statuses': list(STATUSES), 'totals': {k: f'{v:.2f}' for k, v in totals.items()}}
@@ -170,3 +172,58 @@ async def convert_quote(quote_id: str, body: ConvertInput, user=Depends(require_
     await ledger.audit(db, owner, user['user_id'], 'quote', quote_id, 'convert', {'status': row['status']}, {'status': 'accepted', 'service_id': service['id']})
     await db.commit()
     return {'quote': output(await quote_for(db, owner, quote_id)), 'service': service}
+
+
+# ── Saved quotations and BOQs as a plan for BOQ vs Actual ──────────────────
+
+def _is_estimate(name):
+    from services.boq_parser import BOQ_EXTENSIONS
+    return bool(name) and name.lower().endswith(BOQ_EXTENSIONS)
+
+
+@router.get('/plans')
+async def list_plans(tenant_id: str = '', user=Depends(get_current_user), db=Depends(get_db)):
+    """Every saved quotation and BOQ of this workspace, with its customer; those of
+    customers linked to the tenant (Azure links) are marked, so they come first."""
+    owner = user['account_id']
+    linked = set()
+    if tenant_id:
+        async with db.execute('SELECT DISTINCT customer_id FROM billing_azure_links WHERE owner_id=? AND tenant_id=?', (owner, tenant_id)) as cursor:
+            linked = {r[0] for r in await cursor.fetchall()}
+    async with db.execute(
+            "SELECT q.*, c.name AS customer_name FROM billing_quotes q JOIN billing_customers c ON c.id=q.customer_id AND c.owner_id=q.owner_id "
+            "WHERE q.owner_id=? ORDER BY COALESCE(NULLIF(q.quote_date,''), q.created_at) DESC", (owner,)) as cursor:
+        rows = await cursor.fetchall()
+    items = []
+    for r in rows:
+        q = output(r)
+        q.update(customer_name=r['customer_name'], linked=r['customer_id'] in linked, estimate=_is_estimate(r['file_name']))
+        items.append(q)
+    items.sort(key=lambda q: not q['linked'])
+    customers = sorted({(q['customer_id'], q['customer_name']) for q in items}, key=lambda c: c[1].lower())
+    return {'items': items, 'customers': [{'id': i, 'name': n} for i, n in customers], 'linked_customers': sorted(linked)}
+
+
+@router.get('/quotes/{quote_id}/plan')
+async def quote_plan(quote_id: str, user=Depends(get_current_user), db=Depends(get_db)):
+    """A saved quotation / BOQ as an estimate the BOQ vs Actual page can compare:
+    its Pricing Calculator file line by line, or else its amount as one monthly line."""
+    from services.boq_parser import parse_boq_file
+    owner = user['account_id']
+    row = await quote_for(db, owner, quote_id)
+    kind = 'BOQ' if (row['kind'] if 'kind' in row.keys() else '') == 'boq' else 'Quotation'
+    label = f"{kind} {row['number']} · {row['title']}".replace('  ', ' ') if row['number'] else f"{kind} · {row['title']}"
+    if row['file_path'] and _is_estimate(row['file_name']):
+        try:
+            content = await blob.download(owner, row['customer_id'], row['file_path'])
+            plan = parse_boq_file(content, row['file_name'])
+            return {**plan, 'name': label, 'file_name': f'saved:{quote_id}', 'saved_id': quote_id, 'source_file': row['file_name']}
+        except ValueError:
+            pass  # not a Pricing Calculator export: use the amount instead
+    if row['amount'] in (None, ''):
+        raise HTTPException(422, 'This one has no amount and no Pricing Calculator file (CSV or Excel) to compare. Add an amount or attach the estimate file.')
+    amount = round(float(row['amount']), 2)
+    item = {'service_category': kind, 'service_type': row['title'], 'custom_name': row['number'] or row['title'],
+            'region': '', 'description': 'Amount taken as the monthly plan', 'monthly_cost': amount}
+    return {'name': label, 'file_name': f'saved:{quote_id}', 'saved_id': quote_id, 'currency': row['currency'] or 'INR',
+            'items': [item], 'items_total': amount, 'total_monthly': amount, 'amount_only': True}

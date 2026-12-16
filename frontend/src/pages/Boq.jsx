@@ -6,6 +6,7 @@ import { reconcileCostRows } from '../utils/costReconciliation';
 import { uploadBoq } from '../api/client';
 import { formatAmount } from '../utils/currency';
 import BoqDashboard from '../components/Boq/BoqDashboard';
+import SavedPlans from '../components/Boq/SavedPlans';
 import { calendarMonths, compareBoqToUsage } from '../utils/boqCompare';
 import toast from 'react-hot-toast';
 import { Upload, FileSpreadsheet, X, ChevronDown, ClipboardList } from 'lucide-react';
@@ -152,6 +153,8 @@ export default function Boq() {
       <CostStrip />
 
       {boqs.length === 0 && <BoqHowItWorks hasEstimate={false} />}
+
+      {!imported && <SavedPlans />}
 
       {/* Generate a BOQ from what is actually deployed. Sits above upload
           because most people arrive without an estimate to upload. */}

@@ -1375,6 +1375,9 @@ export const saveCostAlertSubscription = (tenantId, subscriptionId, body) =>
 export const refreshCostAlerts = () => api.post('/cost-alerts/refresh').then(r => r.data);
 export const sendCostAlertTest = () => api.post('/cost-alerts/test-mail').then(r => r.data);
 export const refreshEstateCosts = () => api.post('/estate/refresh', null, { timeout: 900000 }).then(r => r.data);
+/** Every saved quotation / BOQ (linked customers of the tenant first), and one as a comparable plan. */
+export const listPlans = tenantId => api.get('/billing/plans', { params: tenantId ? { tenant_id: tenantId } : {} }).then(r => r.data);
+export const getQuotePlan = id => api.get(`/billing/quotes/${encodeURIComponent(id)}/plan`).then(r => r.data);
 export const listQuotes = customer => api.get(`/billing/customers/${encodeURIComponent(customer)}/quotes`).then(r => r.data);
 export const createQuote = (customer, body) => api.post(`/billing/customers/${encodeURIComponent(customer)}/quotes`, body).then(r => r.data);
 export const updateQuote = (id, body) => api.put(`/billing/quotes/${encodeURIComponent(id)}`, body).then(r => r.data);
