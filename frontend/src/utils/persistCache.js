@@ -8,7 +8,7 @@
  */
 
 const PREFIX = 'aca:v1:';
-const FRESH_MS = 15 * 60 * 1000;   // served without hitting the network
+const FRESH_MS = 5 * 60 * 1000;    // served without hitting the network
 const STALE_MS = 24 * 60 * 60 * 1000; // served instantly, then revalidated
 const KEEP = ['pref:', 'import:', 'boq:'];
 const userOwned = key => KEEP.some(prefix => key.startsWith(prefix));

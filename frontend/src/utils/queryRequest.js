@@ -10,5 +10,6 @@ export function dedupeRequest(key, run) {
 }
 
 export function partialResponse(data) {
-  return Boolean(data?.coverage?.partial || data?.coverage?.errors?.length || data?.errors?.length);
+  // `stale`: Azure refused and the server answered with saved figures; never kept as fresh.
+  return Boolean(data?.coverage?.partial || data?.coverage?.stale || data?.coverage?.errors?.length || data?.errors?.length);
 }

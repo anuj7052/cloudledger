@@ -44,6 +44,8 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         )
 
         request.state.request_id = request_id
+        from services.coverage import track_served
+        track_served()  # what age of Azure figures this request ends up showing
         token = request_id_var.set(request_id)
         account_token = account_id_var.set("")
 

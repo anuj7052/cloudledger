@@ -9,6 +9,16 @@ from tests.test_tenant_isolation import (  # noqa: F401  (fixtures)
 )
 
 CFG = dict(cost_alerts.DEFAULTS)
+
+
+@pytest.fixture(autouse=True)
+def no_azure_probe(monkeypatch):
+    """Tests never reach Azure: the totals check fails, so a full read runs."""
+    import services.cost_client as cc
+
+    async def offline(*a, **k):
+        raise RuntimeError('offline')
+    monkeypatch.setattr(cc, 'query_daily_totals', offline)
 TODAY = date(2026, 12, 15)
 
 
@@ -112,6 +122,12 @@ async def test_sync_stores_daily_per_resource(isolated_db, two_customers, monkey
                 {'UsageDate': 20261213, 'ResourceId': '', 'ServiceName': 'Support', 'PreTaxCost': 2, 'Currency': 'INR'}]
     import services.cost_client as cc
     monkeypatch.setattr(cc, 'query_daily_usage', fake_daily)
+    totals = [[{'UsageDate': 20261214, 'PreTaxCost': 15}]]
+
+    async def fake_totals(token, sub, start, end):
+        return totals[0]
+    monkeypatch.setattr(cc, 'query_daily_totals', fake_totals)
+    await cost_alerts.ensure(isolated_db)
     n = await cost_alerts.sync_subscription(isolated_db, owner, 't1', 'Customer A', 's1', 'Prod', 'tok', today=TODAY)
     assert n == 2 and calls[0][2] == ['ResourceId', 'ServiceName']
     days, currency = await cost_alerts.series(isolated_db, owner, 't1', 's1')
@@ -119,6 +135,13 @@ async def test_sync_stores_daily_per_resource(isolated_db, two_customers, monkey
     # next read only refetches the last few days
     await cost_alerts.sync_subscription(isolated_db, owner, 't1', 'Customer A', 's1', 'Prod', 'tok', today=TODAY)
     assert calls[1][0] == '2026-12-10'
+    # totals unchanged since that read: the per-resource query is skipped
+    assert await cost_alerts.sync_subscription(isolated_db, owner, 't1', 'Customer A', 's1', 'Prod', 'tok', today=TODAY) == 0
+    assert len(calls) == 2
+    # Azure published new figures: read again
+    totals[0] = [{'UsageDate': 20261214, 'PreTaxCost': 18}]
+    await cost_alerts.sync_subscription(isolated_db, owner, 't1', 'Customer A', 's1', 'Prod', 'tok', today=TODAY)
+    assert len(calls) == 3
 
 
 def test_routes_are_per_workspace(client, two_customers, monkeypatch):

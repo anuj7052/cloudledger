@@ -57,6 +57,7 @@ SPIKE_DAYS = 30
 CHECK_DAYS = 3          # recent days checked each run (Azure fills them in late)
 KEEP_DAYS = 120
 REFETCH_DAYS = 4        # recent days read again each run
+FULL_EVERY_HOURS = 6    # the per-resource read runs at least this often even when totals look unchanged
 MIN_HISTORY_DAYS = 14   # no alert until a subscription has this much history
 SPIKE_FACTOR = 1.5      # a day this many times the usual day is a spike
 NEW_MIN_AMOUNT = 1.0    # a new resource below this on its first day is not mailed
@@ -128,7 +129,8 @@ async def ensure(db):
         await db.execute(ddl)
     from core.db import _add_missing_columns
     await _add_missing_columns(db, 'cost_alert_settings', {'new_services': 'INTEGER NOT NULL DEFAULT 1', 'changes': 'INTEGER NOT NULL DEFAULT 1'})
-    await _add_missing_columns(db, 'cost_sync', {'changes_until': "TEXT NOT NULL DEFAULT ''", 'changes_error': "TEXT NOT NULL DEFAULT ''"})
+    await _add_missing_columns(db, 'cost_sync', {'changes_until': "TEXT NOT NULL DEFAULT ''", 'changes_error': "TEXT NOT NULL DEFAULT ''",
+                                                 'probe': "TEXT NOT NULL DEFAULT ''", 'full_at': "TEXT NOT NULL DEFAULT ''"})
     try:  # alert notes used a colour the notes editor does not offer
         await db.execute("UPDATE cost_notes SET color='orange' WHERE source='alert' AND color='red'")
     except Exception:  # noqa: BLE001  (cost_notes may not exist yet in a fresh database)
@@ -273,7 +275,19 @@ def _amount(r):
     return 0.0
 
 
+async def _probe(token, sub_id, start, today):
+    """A short fingerprint of the daily totals Azure has published for the window."""
+    from services.cost_client import query_daily_totals
+    rows = await query_daily_totals(token, sub_id, start.isoformat(), today.isoformat())
+    days = sorted((_day_of(r.get('UsageDate') or r.get('Date') or ''), round(_amount(r), 2)) for r in rows)
+    return json.dumps(days, separators=(',', ':'))
+
+
 async def sync_subscription(db, owner, tenant_id, tenant_name, sub_id, sub_name, token, today=None):
+    """Store the daily cost per resource. Every run first asks Azure only for the
+    daily totals (cheap); the per-resource read runs when they changed, or every
+    FULL_EVERY_HOURS. That keeps the 15-minute beat without using up Azure's
+    request limit, which would otherwise leave the pages on saved figures."""
     from services.cost_client import query_daily_usage
     today = today or datetime.now(timezone.utc).date()
     async with db.execute('SELECT MAX(day) FROM cost_daily WHERE owner_id=? AND tenant_id=? AND subscription_id=?',
@@ -283,6 +297,20 @@ async def sync_subscription(db, owner, tenant_id, tenant_name, sub_id, sub_name,
     start = full_from
     if last:
         start = max(full_from, date.fromisoformat(last) - timedelta(days=REFETCH_DAYS))
+    probe = ''
+    if last:
+        async with db.execute('SELECT probe, full_at FROM cost_sync WHERE owner_id=? AND tenant_id=? AND subscription_id=?',
+                              (owner, tenant_id, sub_id)) as cursor:
+            row = await cursor.fetchone()
+        try:
+            probe = await _probe(token, sub_id, start, today)
+        except Exception:  # noqa: BLE001  (fall through to the full read)
+            probe = ''
+        recent = bool(row and row[1]) and datetime.fromisoformat(row[1]) > datetime.now(timezone.utc) - timedelta(hours=FULL_EVERY_HOURS)
+        if probe and row and row[0] == probe and recent:
+            await _mark(db, owner, tenant_id, sub_id, tenant_name, sub_name, '')
+            await db.commit()
+            return 0  # Azure has published nothing new since the last read
     records = await query_daily_usage(token, sub_id, start.isoformat(), today.isoformat(),
                                       group_by=['ResourceId', 'ServiceName'], timeout=120)
     rows = {}
@@ -302,6 +330,8 @@ async def sync_subscription(db, owner, tenant_id, tenant_name, sub_id, sub_name,
     await db.execute('DELETE FROM cost_daily WHERE owner_id=? AND tenant_id=? AND subscription_id=? AND day<?',
                      (owner, tenant_id, sub_id, (today - timedelta(days=KEEP_DAYS)).isoformat()))
     await _mark(db, owner, tenant_id, sub_id, tenant_name, sub_name, '')
+    await db.execute('UPDATE cost_sync SET probe=?, full_at=? WHERE owner_id=? AND tenant_id=? AND subscription_id=?',
+                     (probe, now_iso(), owner, tenant_id, sub_id))
     await db.commit()
     return len(rows)
 

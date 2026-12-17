@@ -221,6 +221,12 @@ async def _connect():
 
 
 async def load(key: str) -> tuple[Any, bool] | None:
+    """`(payload, fresh)`; see load_with_age."""
+    hit = await load_with_age(key)
+    return (hit[0], hit[1]) if hit else None
+
+
+async def load_with_age(key: str) -> tuple[Any, bool, float] | None:
     """
     Return `(payload, fresh)` for a key, or None when nothing usable is stored.
 
@@ -248,7 +254,7 @@ async def load(key: str) -> tuple[Any, bool] | None:
     if now - (row["stored_at"] or 0) > STALE_TTL_SECONDS:
         return None
     try:
-        return json.loads(row["payload"]), (row["expires_at"] or 0) > now
+        return json.loads(row["payload"]), (row["expires_at"] or 0) > now, float(row["stored_at"] or now)
     except ValueError:
         return None
 

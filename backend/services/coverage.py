@@ -12,8 +12,28 @@ distrusts the tool or — worse — trusts it and reports the wrong figure.
 
 So every aggregated response carries its coverage, and the UI says so.
 """
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+
+
+# What the Azure figures in this request really are: the oldest saved answer
+# served (epoch seconds) and whether any of it was served only because Azure
+# refused (throttling or an outage). Set per request by RequestContextMiddleware.
+SERVED: ContextVar = ContextVar('cost_served', default=None)
+
+
+def track_served():
+    return SERVED.set({'oldest': None, 'stale': False})
+
+
+def note_served(fetched_at, stale=False):
+    info = SERVED.get()
+    if info is None or not fetched_at:
+        return
+    if info['oldest'] is None or fetched_at < info['oldest']:
+        info['oldest'] = fetched_at
+    info['stale'] = info['stale'] or bool(stale)
 
 
 def build_coverage(
@@ -31,12 +51,16 @@ def build_coverage(
     total = len(requested)
     succeeded = total - len(failed_ids)
 
+    info = SERVED.get() or {}
+    oldest = info.get('oldest')
     return {
         "source": source,
-        # UTC with an explicit marker: the frontend renders in local time, and a
-        # naive timestamp there is silently read as local, putting "updated at"
-        # hours out.
-        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        # When Azure answered, not when this page asked: a saved answer carries
+        # the time it was read. UTC with an explicit marker: the frontend
+        # renders in local time.
+        "fetched_at": datetime.fromtimestamp(oldest, timezone.utc).isoformat() if oldest else datetime.now(timezone.utc).isoformat(),
+        # True when Azure refused and saved figures were shown instead.
+        "stale": bool(info.get('stale')),
         "requested_subscriptions": total,
         "succeeded_subscriptions": succeeded,
         "failed_subscriptions": failed_ids,

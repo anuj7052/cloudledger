@@ -101,7 +101,7 @@ def cacheable(result: Any) -> bool:
     if result.get("errors"):
         return False
     coverage = result.get("coverage") or {}
-    return not (isinstance(coverage, dict) and coverage.get("partial"))
+    return not (isinstance(coverage, dict) and (coverage.get("partial") or coverage.get("stale")))
 
 
 async def get(key: str) -> Any | None:

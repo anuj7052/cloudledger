@@ -23,6 +23,8 @@ import random
 import re
 import time
 import httpx
+
+from services.coverage import note_served
 from datetime import datetime, date
 from dateutil.relativedelta import relativedelta
 from typing import List, Dict, Any
@@ -262,25 +264,28 @@ def _cache_get(key: str):
     hit = _cache.get(key)
     if not hit:
         return None
-    expires_at, value = hit
+    expires_at, value, fetched_at = hit
     if expires_at < time.time():
         return None
+    note_served(fetched_at)
     return value
 
 
 def _cache_get_stale(key: str):
     """Return a cached value even if expired - used as a throttling fallback."""
     hit = _cache.get(key)
+    if hit:
+        note_served(hit[2], stale=True)
     return hit[1] if hit else None
 
 
-def _cache_put(key: str, value: Any, ttl: float = CACHE_TTL_SECONDS) -> None:
-    _cache[key] = (time.time() + ttl, value)
+def _cache_put(key: str, value: Any, ttl: float = CACHE_TTL_SECONDS, fetched_at: float | None = None) -> None:
+    _cache[key] = (time.time() + ttl, value, fetched_at or time.time())
     if len(_cache) > 500:  # keep the cache from growing unbounded
         # Only drop entries too old to serve as a throttling fallback; expired
         # but recent ones are exactly what rescues a blank dashboard.
         cutoff = time.time() - STALE_TTL_SECONDS + CACHE_TTL_SECONDS
-        for k, (exp, _) in list(_cache.items()):
+        for k, (exp, *_rest) in list(_cache.items()):
             if exp < cutoff:
                 _cache.pop(k, None)
 
@@ -382,18 +387,23 @@ async def _post_query_serial(
 async def _run_paged_query(url: str, headers: dict, body: dict, timeout: int) -> List[dict]:
     """Execute a (possibly paged) query, using the cache when still warm."""
     key = _cache_key(url, body)
-    cached = _cache_get(key)
+    from services.response_cache import refresh_requested
+    # "Refresh from Azure" asks again for anything still moving; finished
+    # months cannot change, so they stay saved.
+    live = refresh_requested.get() and not cost_cache.is_settled(body)
+    cached = None if live else _cache_get(key)
     if cached is not None:
         return cached
 
     # Nothing in this process, but this process is not the only one that has
     # ever asked. A restart, a deploy or a second instance all arrive here with
     # an empty dictionary and a database that already holds the answer.
-    stored = await cost_cache.load(key)
+    stored = await cost_cache.load_with_age(key)
     if stored is not None:
-        payload, fresh = stored
-        if fresh:
-            _cache_put(key, payload, cost_cache.ttl_for(body))
+        payload, fresh, stored_at = stored
+        if fresh and not live:
+            _cache_put(key, payload, cost_cache.ttl_for(body), fetched_at=stored_at)
+            note_served(stored_at)
             return payload
 
         # Not fresh, but this scope is currently being punished. Queueing
@@ -408,7 +418,8 @@ async def _run_paged_query(url: str, headers: dict, body: dict, timeout: int) ->
         scope = _scope_of(url)
         if _cooldown_remaining(scope):
             logger.info("Serving recent cached cost data for %s rather than queue", scope)
-            _cache_put(key, payload, cost_cache.ttl_for(body))
+            _cache_put(key, payload, cost_cache.ttl_for(body), fetched_at=stored_at)
+            note_served(stored_at, stale=True)
             return payload
 
     # Several pages mounting at once ask for the same data. Let the first caller
@@ -457,8 +468,10 @@ async def _fetch_pages(
         # restart that a throttling incident so often triggers.
         stale = _cache_get_stale(key)
         if stale is None:
-            stored = await cost_cache.load(key)
+            stored = await cost_cache.load_with_age(key)
             stale = stored[0] if stored else None
+            if stored:
+                note_served(stored[2], stale=True)
         if stale is not None:
             logger.warning("Serving stale cached cost data (Azure unavailable or throttling)")
             return stale
@@ -599,8 +612,10 @@ async def _query_months(
             shard_key = _cache_key(url, shard_body)
             pages = _cache_get(shard_key)
             if pages is None:
-                stored = await cost_cache.load(shard_key)
+                stored = await cost_cache.load_with_age(shard_key)
                 pages = stored[0] if stored and stored[1] else None
+                if pages is not None:
+                    note_served(stored[2])
             if pages is None:
                 pages = await _run_paged_query(url, headers, body, timeout=timeout)
                 return [record for page in pages for record in _columnar_to_records(page)]
@@ -1051,3 +1066,22 @@ async def query_active_resources(
                 break
 
     return results
+
+
+async def query_daily_totals(token: str, subscription_id: str, from_date: str, to_date: str) -> List[Dict[str, Any]]:
+    """Cost per day for a subscription, no grouping: the cheapest question Cost
+    Management answers. Always asked of Azure (never a saved answer), so the
+    background read can tell whether Azure has published anything new."""
+    url = f"{MGMT_BASE}/subscriptions/{subscription_id}/providers/Microsoft.CostManagement/query?api-version={COST_API_VERSION}"
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    api_from, api_to = _explicit_date_range(from_date, to_date)
+    body = {"type": "ActualCost", "timeframe": "Custom", "timePeriod": {"from": api_from, "to": api_to},
+            "dataset": {"granularity": "Daily", "aggregation": {"totalCost": {"name": "PreTaxCost", "function": "Sum"}}}}
+    pages: List[dict] = []
+    async with httpx.AsyncClient(timeout=60) as client:
+        next_url = url
+        while next_url:
+            data = await _post_query(client, next_url, headers, body, False)
+            pages.append(data)
+            next_url = data.get("properties", {}).get("nextLink")
+    return [rec for page in pages for rec in _columnar_to_records(page)]

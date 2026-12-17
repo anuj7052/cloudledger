@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronDown, Clock, Database, RefreshCw } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { requestFreshData } from '../../api/client';
 
 /**
  * What a number on this page actually covers.
@@ -56,8 +57,19 @@ function useCountdown(at) {
   return at ? Math.max(0, Math.ceil((at - now) / 1000)) : 0;
 }
 
+/** The time now, ticking every 30 seconds, so "12 min ago" stays true. */
+function useNow() {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 30000);
+    return () => clearInterval(id);
+  }, []);
+  return now;
+}
+
 export default function DataQuality({ coverage, className = '', leading = null }) {
   const [open, setOpen] = useState(false);
+  const now = useNow();
   const retryAt = useAppStore(s => s.costRetryAt);
   const costLoading = useAppStore(s => s.costLoading);
   const loadCosts = useAppStore(s => s.loadCosts);
@@ -73,8 +85,10 @@ export default function DataQuality({ coverage, className = '', leading = null }
 
   const {
     source, fetched_at: fetchedAt, requested_subscriptions: requested,
-    succeeded_subscriptions: succeeded, partial, errors = [],
+    succeeded_subscriptions: succeeded, partial, errors = [], stale,
   } = coverage;
+  const ageMin = fetchedAt ? Math.max(0, Math.round((now - new Date(fetchedAt).getTime()) / 60000)) : null;
+  const age = ageMin == null ? '' : ageMin < 1 ? 'just now' : ageMin < 60 ? `${ageMin} min ago` : `${Math.round(ageMin / 60)} h ago`;
 
   const time = when(fetchedAt);
   const missing = Math.max(0, (requested || 0) - (succeeded || 0));
@@ -105,10 +119,17 @@ export default function DataQuality({ coverage, className = '', leading = null }
         </span>
 
         {time && (
-          <span className="flex items-center gap-1.5 text-slate-500">
+          <span className={`flex items-center gap-1.5 ${stale ? 'font-medium text-amber-500' : 'text-slate-500'}`}
+            title="When Azure Cost Management gave these figures. Azure itself publishes new cost data a few times a day.">
             <Clock className="h-3.5 w-3.5" />
-            Updated {time}
+            {stale ? `Azure is busy — showing figures saved at ${time} (${age}); trying again on its own` : `From Azure at ${time} (${age})`}
           </span>
+        )}
+        {!costLoading && (
+          <button type="button" onClick={() => { requestFreshData(); loadCosts({ force: true }); }}
+            className="flex items-center gap-1.5 font-medium text-[#c2410c] transition hover:text-[#ea580c]">
+            <RefreshCw className="h-3.5 w-3.5" />Refresh from Azure
+          </button>
         )}
 
         {source && (

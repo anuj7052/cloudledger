@@ -524,10 +524,13 @@ export const useAppStore = create((set, get) => ({
   scheduleThrottledCostRetry: () => {
     get().cancelThrottledCostRetry();
 
-    const errors = get().costData?.coverage?.errors;
+    const coverage = get().costData?.coverage;
+    const errors = coverage?.errors;
     if (!Array.isArray(errors)) return;
 
     const waits = errors.filter(e => e?.retryable).map(e => Number(e.retry_after_seconds) || 0);
+    // Saved figures shown because Azure was busy: ask again in two minutes.
+    if (coverage?.stale) waits.push(120);
     if (waits.length === 0) return;
 
     const retriesLeft = get().costRetriesLeft;
