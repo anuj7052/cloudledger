@@ -89,11 +89,16 @@ function partialRetryDelay(data) {
   return Math.min(match ? Number(match[1]) : 5, 30);
 }
 
+// Cost figures are always asked of Azure again: the saved copy is painted at
+// once so the page is never blank, then replaced by the live answer. Only
+// slow-moving lists (tenants, policy, ...) may skip the network while fresh.
+const LIVE = /^(costs|rg|daily|rows|bandwidth|services|pricing):/;
+
 async function cached(key, run, apply, { force = false } = {}) {
   const hit = force ? null : readCache(key);
   if (hit) {
     apply(hit.value, { fromCache: true });
-    if (hit.fresh && !isPartial(hit.value)) return hit.value;
+    if (hit.fresh && !isPartial(hit.value) && !LIVE.test(key)) return hit.value;
   }
 
   let lastErr;

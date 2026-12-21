@@ -35,22 +35,49 @@ function saveFile(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const num = v => (v == null || v === '' || Number.isNaN(Number(v)) ? null : Number(v));
+const fixed = v => (v == null ? '' : v.toFixed(2));
+// What the file says, with the missing piece worked out: before tax = total - tax, tax = total - before tax.
+function readAmounts(s) {
+  const total = num(s.total_amount);
+  const net = num(s.net_amount) ?? (total != null && num(s.tax_amount) != null ? total - num(s.tax_amount) : null);
+  const tax = num(s.tax_amount) ?? (total != null && net != null && total >= net ? total - net : null);
+  return { total, net, tax };
+}
+function fillForm(f, s, document) {
+  const { net, tax } = readAmounts(s);
+  return { ...f, invoice_number: s.invoice_number || f.invoice_number, period: s.period || f.period || document.period, currency: s.currency || f.currency || 'INR', net_amount: net != null ? fixed(net) : f.net_amount, tax_amount: tax != null ? fixed(tax) : (f.tax_amount || '0') };
+}
+
 function Review({ document, onSaved }) {
   const [suggestion, setSuggestion] = useState(document.extraction?.suggestions || {});
   const [form, setForm] = useState({ invoice_number: document.invoice_number || '', period: document.period, currency: document.currency || '', net_amount: document.net_amount ?? '', tax_amount: document.tax_amount ?? '' });
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
-  // What the file says, with the missing piece worked out: before tax = total - tax, tax = total - before tax.
-  const num = v => (v == null || v === '' || Number.isNaN(Number(v)) ? null : Number(v));
-  const total = num(suggestion.total_amount);
-  const net = num(suggestion.net_amount) ?? (total != null && num(suggestion.tax_amount) != null ? total - num(suggestion.tax_amount) : null);
-  const tax = num(suggestion.tax_amount) ?? (total != null && net != null && total >= net ? total - net : null);
+  const [targets, setTargets] = useState(null);
+  const [workloadId, setWorkloadId] = useState('');
+  const [made, setMade] = useState('');
+  const { total, net, tax } = readAmounts(suggestion);
   const cur = suggestion.currency || document.currency || 'INR';
-  const fixed = v => (v == null ? '' : v.toFixed(2));
   const found = [['invoice_number', 'Invoice no.', suggestion.invoice_number], ['net_amount', 'Before tax', net], ['tax_amount', 'Tax', tax], ['total_amount', 'Total', total]].filter(([, , v]) => v != null && v !== '');
-  const fillAll = () => setForm(f => ({ ...f, invoice_number: suggestion.invoice_number || f.invoice_number, currency: suggestion.currency || f.currency || 'INR', net_amount: net != null ? fixed(net) : f.net_amount, tax_amount: tax != null ? fixed(tax) : (f.tax_amount || '0') }));
-  const readAgain = async () => { setReading(true); setError(''); try { const d = await api.readBillingDocumentAgain(document.id); setSuggestion(d.extraction?.suggestions || {}); } catch (err) { setError(errorMessage(err)); } finally { setReading(false); } };
+  const fillFrom = s => setForm(f => fillForm(f, s, document));
+  const fillAll = () => fillFrom(suggestion);
+  // Read file again puts what it read straight into the form (nothing is saved).
+  const readAgain = async () => { setReading(true); setError(''); setMade(''); try { const d = await api.readBillingDocumentAgain(document.id); const s = d.extraction?.suggestions || {}; setSuggestion(s); fillFrom(s); } catch (err) { setError(errorMessage(err)); } finally { setReading(false); } };
+  useEffect(() => { let live = true; api.billingEntryTargets(document.id).then(t => { if (!live) return; setTargets(t); setWorkloadId(t.workload_id || (t.workloads.length === 1 ? t.workloads[0].id : '')); }).catch(() => {}); return () => { live = false; }; }, [document.id]);
+  const formTotal = (Number(form.net_amount) || 0) + (Number(form.tax_amount) || 0);
+  const canMake = form.net_amount !== '' && form.period && /^[A-Z]{3}$/.test(form.currency || '') && workloadId;
+  // Only on this click: confirms the bill and puts its full amount (before tax + tax) on the month's entry.
+  const makeEntry = async () => {
+    setBusy(true); setError(''); setMade('');
+    try {
+      const r = await api.billingDocumentToEntry(document.id, { ...form, tax_amount: form.tax_amount === '' ? '0' : form.tax_amount, workload_id: workloadId });
+      setTargets(t => ({ ...t, entry_id: r.entry_id }));
+      setMade(`${r.created ? 'Entry made' : 'Entry updated'}: ${billingMoney(r.amount, form.currency)} including tax, ${form.period}.`);
+      onSaved({ keepOpen: true });
+    } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+  };
   return <form className="space-y-4" onSubmit={async e => {
     e.preventDefault(); setBusy(true); setError('');
     try { await api.reviewBillingDocument(document.id, form); onSaved(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
@@ -67,6 +94,17 @@ function Review({ document, onSaved }) {
       <p className="mt-1.5 text-[11px] text-slate-500">Fill from file puts the invoice number, before-tax amount and tax in the form. Check them against the PDF before you approve; nothing is saved until you do.</p>
     </div>
     <div className="grid gap-4 sm:grid-cols-2">{[['invoice_number', 'Invoice number', 'text'], ['period', 'Billing month', 'month'], ['currency', 'Currency, e.g. INR', 'text'], ['net_amount', 'Amount before tax', 'number'], ['tax_amount', 'Tax', 'number']].map(([key, label, type]) => <Field key={key} label={label} type={type} required={key !== 'invoice_number'} step={type === 'number' ? '.0001' : undefined} pattern={key === 'currency' ? '[A-Z]{3}' : undefined} value={form[key]} onChange={e => setForm({ ...form, [key]: key === 'currency' ? e.target.value.toUpperCase() : e.target.value })} />)}</div>
+    <div className="rounded-lg border border-orange-500/30 bg-orange-500/5 px-3 py-2.5 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold text-orange-700">Monthly entry</span>
+        <span className="tabular-nums text-slate-300">Full amount {billingMoney(formTotal, form.currency || cur)} (before tax + tax)</span>
+        {targets && targets.workloads.length > 1 && <select aria-label="Subscription" className="rounded-md border border-slate-700 bg-transparent px-2 py-1 text-slate-300" value={workloadId} onChange={e => setWorkloadId(e.target.value)}><option value="">Choose subscription…</option>{targets.workloads.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select>}
+        {targets && targets.workloads.length === 1 && <span className="text-slate-500">{targets.workloads[0].name}</span>}
+        <button type="button" onClick={makeEntry} disabled={busy || !canMake} className="ml-auto rounded-md bg-orange-600 px-2.5 py-1 font-semibold text-white hover:bg-orange-700 disabled:opacity-50">{targets?.entry_id ? 'Update entry' : 'Make entry'}</button>
+      </div>
+      <p className="mt-1.5 text-[11px] text-slate-500">{targets && !targets.workloads.length ? 'Add a subscription for this customer first (Monthly billing → Subscriptions).' : 'Approves this bill and puts the full amount on that month\'s entry (customer, distributor or usage side by bill type). Only when you click.'}</p>
+      {made && <p className="mt-1.5 font-medium text-emerald-600">{made}</p>}
+    </div>
     {error && <BillingNotice error>{error}</BillingNotice>}<button className={primary} disabled={busy}>{busy ? 'Saving…' : 'Approve — amounts are right'}</button>
   </form>;
 }
@@ -218,7 +256,7 @@ function CustomerProfile({ customer, settings, summary, onCustomerChanged }) {
       {reviewDoc && <Modal size="2xl" title={reviewDoc.status === 'needs_review' ? 'Check and approve' : reviewDoc.status === 'void' ? 'Rejected bill' : 'Bill'} subtitle={`${reviewDoc.filename} · ${TYPES[reviewDoc.kind]}`} icon={FileText} onClose={() => setReview('')}
         footer={canEdit && reviewDoc.status !== 'void' ? <span className="flex items-center gap-4"><button className="text-xs text-rose-400 hover:underline" disabled={busy} onClick={() => { if (window.confirm('Exclude this bill from totals? The original document is kept.')) run(async () => { await api.excludeBillingDocument(reviewDoc.id); refresh(); }); }}>Reject (leave out of totals)</button><DeleteDocButton doc={reviewDoc} busy={busy} run={run} onDone={() => { setReview(''); refresh(); }} /></span> : canEdit ? <DeleteDocButton doc={reviewDoc} busy={busy} run={run} onDone={() => { setReview(''); refresh(); }} /> : null}>
         {reviewDoc.storage_provider === 'azure_blob' && <div className="mb-4"><FilePreview name={reviewDoc.filename} fileKey={reviewDoc.id} height="50vh" load={inline => api.downloadBillingDocument(reviewDoc.id, inline)} /></div>}
-        {canEdit && reviewDoc.status !== 'void' ? <Review document={reviewDoc} onSaved={refresh} /> : <p className="text-xs text-slate-500">{reviewDoc.status === 'void' ? 'This bill was rejected and is left out of totals.' : ''}</p>}
+        {canEdit && reviewDoc.status !== 'void' ? <Review document={reviewDoc} onSaved={opts => (opts?.keepOpen ? setRevision(v => v + 1) : refresh())} /> : <p className="text-xs text-slate-500">{reviewDoc.status === 'void' ? 'This bill was rejected and is left out of totals.' : ''}</p>}
         {reviewDoc.extraction_message && <p className="mt-4 rounded-lg bg-slate-800/40 px-3 py-2 text-xs leading-5 text-slate-400">{reviewDoc.extraction_message}</p>}
       </Modal>}
     </>}

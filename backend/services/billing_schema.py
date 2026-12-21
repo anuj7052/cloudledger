@@ -243,6 +243,8 @@ MIGRATIONS = {
     "billing_workloads": {"owner": "TEXT NOT NULL DEFAULT ''"},
     # Quotation or BOQ (bill of quantities): the two sections of the Quotation tab.
     "billing_quotes": {"kind": "TEXT NOT NULL DEFAULT 'quotation'"},
+    # The monthly entry a bill was turned into (Make entry), so a second click updates it.
+    "billing_documents": {"entry_id": "TEXT NOT NULL DEFAULT ''"},
     "billing_extra_charges": {"distributor": "TEXT NOT NULL DEFAULT ''", "distributor_amount": "TEXT", "distributor_invoice": "TEXT NOT NULL DEFAULT ''", "notes": "TEXT NOT NULL DEFAULT ''",
                               "invoice_date": "TEXT NOT NULL DEFAULT ''", "due_date": "TEXT NOT NULL DEFAULT ''"},
     # CRM profile fields. Added columns only: existing customer rows keep every value.

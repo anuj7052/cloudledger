@@ -210,3 +210,38 @@ async def test_blob_upload_needs_no_graph_consent_and_download_checks_owner(db, 
     response = await billing.download_document(result["document"]["id"], user, db)
     assert response.body == content
     assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_bill_becomes_the_months_entry_with_the_full_amount(db, monkeypatch):
+    from routers import billing_ledger as ledger_routes
+    owner = {"account_id": 1, "user_id": "user-1", "can_administer": True}
+    other = {"account_id": 2, "user_id": "user-2", "can_administer": True}
+    customer = await billing.create_customer(billing.CustomerInput(name="Example"), owner, db)
+    await db.execute("INSERT INTO billing_connections(owner_id,site_url,drive_id,folder_id,folder_url,connected_by) VALUES(?,?,?,?,?,?)", (1, "https://example.sharepoint.com/sites/Finance", "drive", "folder", "https://example.sharepoint.com/sites/Finance", "user-1"))
+    await db.commit()
+    monkeypatch.setattr(sp, "verify_identity", AsyncMock())
+    monkeypatch.setattr(sp, "upload", AsyncMock(return_value={"id": "item", "webUrl": "https://example.sharepoint.com/b.pdf"}))
+    monkeypatch.setattr(invoices, "extract_invoice", AsyncMock(return_value=({"suggestions": {}}, "Review it")))
+    doc = (await billing.upload_document(customer["id"], "customer", "2026-09", UploadFile(io.BytesIO(b"bill"), filename="bill.pdf"), "t", owner, db))["document"]
+    body = billing.ToEntryInput(invoice_number="INV-9", period="2026-09", currency="INR", net_amount="1000", tax_amount="180")
+    with pytest.raises(HTTPException) as exc:            # no subscription yet
+        await billing.document_to_entry(doc["id"], body, owner, db)
+    assert exc.value.status_code == 409
+    one = await ledger_routes.create_workload(customer["id"], ledger_routes.WorkloadInput(name="Prod"), owner, db)
+    made = await billing.document_to_entry(doc["id"], body, owner, db)   # only one subscription: picked on its own
+    assert made["created"] and made["amount"] == "1180" and made["workload_id"] == one["id"]
+    entry = await billing.one(db, "SELECT * FROM billing_ledger WHERE id=?", (made["entry_id"],))
+    assert entry["customer_amount"] == "1180" and entry["invoice_number"] == "INV-9" and entry["amount_basis"] == "gross"
+    # a second click with corrected tax updates the same entry
+    again = await billing.document_to_entry(doc["id"], billing.ToEntryInput(**{**body.model_dump(), "tax_amount": "200"}), owner, db)
+    assert again["entry_id"] == made["entry_id"] and not again["created"] and again["amount"] == "1200"
+    await ledger_routes.create_workload(customer["id"], ledger_routes.WorkloadInput(name="Dev"), owner, db)
+    doc2 = (await billing.upload_document(customer["id"], "distributor", "2026-09", UploadFile(io.BytesIO(b"other bill"), filename="d.pdf"), "t", owner, db))["document"]
+    with pytest.raises(HTTPException) as exc:            # two subscriptions: must choose
+        await billing.document_to_entry(doc2["id"], body, owner, db)
+    assert exc.value.status_code == 422
+    filled = await billing.document_to_entry(doc2["id"], billing.ToEntryInput(**{**body.model_dump(), "workload_id": one["id"]}), owner, db)
+    assert filled["entry_id"] == made["entry_id"] and filled["column"] == "distributor_amount"   # same month's entry gets the distributor side
+    with pytest.raises(HTTPException):
+        await billing.document_to_entry(doc["id"], body, other, db)

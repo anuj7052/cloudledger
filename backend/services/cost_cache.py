@@ -71,7 +71,10 @@ SETTLED_TTL_SECONDS = int(os.getenv("COST_CACHE_SETTLED_TTL") or 30 * 24 * 60 * 
 # background refreshes was guaranteed to find an expired entry and go to Azure,
 # which made the two caches combine into no cache at all for anyone who left a
 # tab open.
-OPEN_TTL_SECONDS = int(os.getenv("COST_CACHE_OPEN_TTL") or 30 * 60)
+# Zero: a window still being billed is always asked of Azure, so every page shows
+# the same, newest figures. The copy is still stored, only as the fallback when
+# Azure refuses (shown with a "saved at" warning).
+OPEN_TTL_SECONDS = int(os.getenv("COST_CACHE_OPEN_TTL") or 0)
 
 # Kept usable well past expiry so a throttled or offline refresh still renders
 # real numbers instead of an empty dashboard.

@@ -94,15 +94,12 @@ class TestSettling:
     def test_settled_answers_outlive_open_ones_by_a_wide_margin(self):
         settled = cost_cache.ttl_for(body_ending(datetime(2026, 3, 31, tzinfo=timezone.utc)), NOW)
         open_window = cost_cache.ttl_for(body_ending(NOW), NOW)
-        assert settled > open_window * 10
+        assert settled > 0 and open_window == 0
 
-    def test_an_open_window_outlives_the_browsers_own_refresh(self):
-        """
-        The frontend revalidates its copy at fifteen minutes. A server TTL below
-        that guarantees every background refresh reaches Azure, which is how two
-        working caches combine into no cache at all.
-        """
-        assert cost_cache.ttl_for(body_ending(NOW), NOW) > 15 * 60
+    def test_an_open_window_is_always_asked_of_azure(self):
+        """A month still being billed is never served from a saved copy as fresh,
+        so every page shows the newest figures; the copy is only a fallback."""
+        assert cost_cache.ttl_for(body_ending(NOW), NOW) == 0
 
 
 # ── Surviving the restart ──────────────────────────────────────────────────

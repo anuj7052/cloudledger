@@ -37,7 +37,7 @@ from core.config import settings
 log = logging.getLogger(__name__)
 
 VERSION = "v1"
-OPEN_TTL = 5 * 60          # selection still being billed
+OPEN_TTL = 0              # selection still being billed: never cached, always asked of Azure
 SETTLED_TTL = 6 * 60 * 60  # every day selected ended more than 3 days ago
 MEMORY_LIMIT = 300
 
@@ -168,8 +168,9 @@ def cached_endpoint(namespace: str, ttl: int | Callable[[Any], int] | None = Non
                     return hit
             result = await handler(*args, **kwargs)
             encoded = jsonable_encoder(result)
-            if cacheable(encoded):
-                await set(key, encoded, ttl(body) if callable(ttl) else (ttl or ttl_for(body)))
+            seconds = ttl(body) if callable(ttl) else (ttl or ttl_for(body))
+            if cacheable(encoded) and seconds > 0:
+                await set(key, encoded, seconds)
             return result
         return wrapper
     return decorate

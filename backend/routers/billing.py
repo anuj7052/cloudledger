@@ -258,6 +258,76 @@ async def review_document(document_id: str, body: ReviewInput, user=Depends(requ
     return {"status": "confirmed"}
 
 
+class ToEntryInput(ReviewInput):
+    workload_id: str = Field(default="", max_length=64)
+
+
+# Which entry column a bill's full amount (before tax + tax) goes into, by bill type.
+ENTRY_TARGET = {"customer": ("customer_amount", "invoice_number"),
+                "distributor": ("distributor_amount", "distributor_invoice"),
+                "azure_usage": ("usage_amount", "")}
+
+
+@router.get("/documents/{document_id}/entry-targets")
+async def entry_targets(document_id: str, user=Depends(get_current_user), db=Depends(get_db)):
+    """The customer's subscriptions a bill can be entered under."""
+    owner = user["account_id"]
+    row = await one(db, "SELECT customer_id, entry_id FROM billing_documents WHERE id=? AND owner_id=?", (document_id, owner))
+    if not row:
+        raise HTTPException(404, "Bill not found.")
+    async with db.execute("SELECT id, name FROM billing_workloads WHERE owner_id=? AND customer_id=? ORDER BY name", (owner, row["customer_id"])) as cursor:
+        works = [dict(r) for r in await cursor.fetchall()]
+    works = [w for w in works if not await ledger.is_archived(db, owner, "workload", w["id"])]
+    entry = await one(db, "SELECT workload_id FROM billing_ledger WHERE id=? AND owner_id=?", (row["entry_id"], owner)) if row["entry_id"] else None
+    return {"workloads": works, "entry_id": row["entry_id"] if entry else "", "workload_id": entry["workload_id"] if entry else ""}
+
+
+@router.post("/documents/{document_id}/entry")
+async def document_to_entry(document_id: str, body: ToEntryInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
+    """Confirm the bill with these amounts and put its full amount (including tax)
+    on the month's entry: the entry already made from this bill, else the entry of
+    that subscription and month whose amount is still empty, else a new entry."""
+    owner = user["account_id"]
+    row = await one(db, "SELECT * FROM billing_documents WHERE id=? AND owner_id=?", (document_id, owner))
+    if not row:
+        raise HTTPException(404, "Bill not found.")
+    column, invoice_column = ENTRY_TARGET.get(row["kind"], ENTRY_TARGET["customer"])
+    works = (await entry_targets(document_id, user, db))["workloads"]
+    workload_id = body.workload_id or (works[0]["id"] if len(works) == 1 else "")
+    if not works:
+        raise HTTPException(409, "Add a subscription for this customer first (Monthly billing → Subscriptions).")
+    if workload_id not in {w["id"] for w in works}:
+        raise HTTPException(422, "Choose which subscription this bill is for.")
+    await review_document(document_id, ReviewInput(**body.model_dump(include=set(ReviewInput.model_fields))), user, db)
+    total = str(body.net_amount + body.tax_amount)
+    invoice = body.invoice_number.strip()
+    entry = None
+    if row["entry_id"]:
+        entry = await one(db, "SELECT * FROM billing_ledger WHERE id=? AND owner_id=?", (row["entry_id"], owner))
+    if entry is None:
+        entry = await one(db, f"SELECT * FROM billing_ledger WHERE owner_id=? AND workload_id=? AND period=? AND ({column} IS NULL OR {column}='') ORDER BY created_at LIMIT 1",
+                          (owner, workload_id, body.period))
+    note = f"Amount from bill {row['filename']}"
+    if entry:
+        sets = {column: total, "currency": body.currency}
+        if invoice_column and invoice:
+            sets[invoice_column] = invoice
+        await db.execute(f"UPDATE billing_ledger SET {','.join(f'{k}=?' for k in sets)},revision=revision+1,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_id=?",
+                         (*sets.values(), user["user_id"], entry["id"], owner))
+        await ledger.audit(db, owner, user["user_id"], "entry", entry["id"], "update", {k: entry[k] for k in sets}, {**sets, "source": note})
+        key, created = entry["id"], False
+    else:
+        key, created = str(uuid.uuid4()), True
+        fields = {"period": body.period, "currency": body.currency, column: total, "amount_basis": "gross", "notes": note,
+                  **({invoice_column: invoice} if invoice_column and invoice else {})}
+        await db.execute(f"INSERT INTO billing_ledger(id,owner_id,customer_id,workload_id,{','.join(fields)},updated_by) VALUES(?,?,?,?,{','.join('?' for _ in fields)},?)",
+                         (key, owner, row["customer_id"], workload_id, *fields.values(), user["user_id"]))
+        await ledger.audit(db, owner, user["user_id"], "entry", key, "create", {}, {**fields, "source": note})
+    await db.execute("UPDATE billing_documents SET entry_id=? WHERE id=? AND owner_id=?", (key, document_id, owner))
+    await db.commit()
+    return {"entry_id": key, "created": created, "amount": total, "column": column, "workload_id": workload_id}
+
+
 @router.delete("/documents/{document_id}")
 async def delete_document(document_id: str, user=Depends(require_workspace_admin), db=Depends(get_db)):
     """Delete a wrongly uploaded bill and its stored file. A file kept from a mail
