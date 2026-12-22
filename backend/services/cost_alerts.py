@@ -135,6 +135,9 @@ async def ensure(db):
         await db.execute("UPDATE cost_notes SET color='orange' WHERE source='alert' AND color='red'")
     except Exception:  # noqa: BLE001  (cost_notes may not exist yet in a fresh database)
         pass
+    # An uncommitted write keeps the whole SQLite file locked: the background run
+    # went on to wait for Azure like that, and pages failed with "database is locked".
+    await db.commit()
 
 
 # ── Settings ───────────────────────────────────────────────────────────────
@@ -324,9 +327,10 @@ async def sync_subscription(db, owner, tenant_id, tenant_name, sub_id, sub_name,
         rows[key] = (amount + _amount(r), service or r.get('ServiceName') or '', currency or r.get('Currency') or '')
     await db.execute('DELETE FROM cost_daily WHERE owner_id=? AND tenant_id=? AND subscription_id=? AND day>=?',
                      (owner, tenant_id, sub_id, start.isoformat()))
-    for (day, rid), (amount, service, currency) in rows.items():
-        await db.execute('INSERT INTO cost_daily(owner_id,tenant_id,subscription_id,day,resource_id,service,amount,currency) VALUES(?,?,?,?,?,?,?,?)',
-                         (owner, tenant_id, sub_id, day, rid, service, round(amount, 4), currency))
+    # In one batch, so other requests wait for the write lock as briefly as possible.
+    await db.executemany('INSERT INTO cost_daily(owner_id,tenant_id,subscription_id,day,resource_id,service,amount,currency) VALUES(?,?,?,?,?,?,?,?)',
+                         [(owner, tenant_id, sub_id, day, rid, service, round(amount, 4), currency)
+                          for (day, rid), (amount, service, currency) in rows.items()])
     await db.execute('DELETE FROM cost_daily WHERE owner_id=? AND tenant_id=? AND subscription_id=? AND day<?',
                      (owner, tenant_id, sub_id, (today - timedelta(days=KEEP_DAYS)).isoformat()))
     await _mark(db, owner, tenant_id, sub_id, tenant_name, sub_name, '')

@@ -312,3 +312,37 @@ async def test_every_tenant_is_read_and_a_slow_one_does_not_block_the_rest(isola
     result = await cost_alerts.sync_owner(isolated_db, owner, user)
     assert read == ['fast1', 'fast2'] and result['subscriptions'] == 2
     assert any(e.startswith('SLOW: took longer') for e in result['errors'])
+
+
+@pytest.mark.asyncio
+async def test_background_run_never_holds_the_database_while_waiting_for_azure(isolated_db, monkeypatch):  # noqa: F811
+    """Pages failed with 'database is locked' every 15 minutes while the run waited on Azure."""
+    import sqlite3
+    from core import db as db_module
+    from services import cost_reader
+    seen = []
+
+    def another_page_writes(where):
+        con = sqlite3.connect(db_module.DB_PATH, timeout=0)
+        try:
+            con.execute('BEGIN IMMEDIATE')
+            con.rollback()
+            seen.append(where)
+        finally:
+            con.close()
+
+    async def discover(db):
+        another_page_writes('discovery')
+        return {}
+
+    async def sync_owner(db, owner, user, **k):
+        another_page_writes('read')
+        return {'subscriptions': 0, 'alerts': 0}
+
+    async def owners(db):
+        return [1]
+    monkeypatch.setattr(cost_reader, 'discover', discover)
+    monkeypatch.setattr(cost_alerts, 'sync_owner', sync_owner)
+    monkeypatch.setattr(cost_alerts, '_owners', owners)
+    await cost_alerts.run_once(db_module.DB_PATH)
+    assert seen == ['discovery', 'read']
