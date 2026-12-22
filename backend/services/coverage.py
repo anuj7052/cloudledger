@@ -24,7 +24,7 @@ SERVED: ContextVar = ContextVar('cost_served', default=None)
 
 
 def track_served():
-    return SERVED.set({'oldest': None, 'stale': False})
+    return SERVED.set({'oldest': None, 'stale': False, 'updating': False})
 
 
 def note_served(fetched_at, stale=False):
@@ -34,6 +34,13 @@ def note_served(fetched_at, stale=False):
     if info['oldest'] is None or fetched_at < info['oldest']:
         info['oldest'] = fetched_at
     info['stale'] = info['stale'] or bool(stale)
+
+
+def note_updating():
+    """Saved figures were served and newer ones are being read in the background."""
+    info = SERVED.get()
+    if info is not None:
+        info['updating'] = True
 
 
 def build_coverage(
@@ -61,6 +68,8 @@ def build_coverage(
         "fetched_at": datetime.fromtimestamp(oldest, timezone.utc).isoformat() if oldest else datetime.now(timezone.utc).isoformat(),
         # True when Azure refused and saved figures were shown instead.
         "stale": bool(info.get('stale')),
+        # True while newer figures are being read in the background.
+        "updating": bool(info.get('updating')),
         "requested_subscriptions": total,
         "succeeded_subscriptions": succeeded,
         "failed_subscriptions": failed_ids,

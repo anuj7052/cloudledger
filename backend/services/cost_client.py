@@ -15,6 +15,7 @@ difference between a period Azure has finished with and one still moving -- see
 that module for why that distinction is where most of the saving comes from.
 """
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -24,7 +25,7 @@ import re
 import time
 import httpx
 
-from services.coverage import note_served
+from services.coverage import SERVED, note_served, note_updating
 from datetime import datetime, date
 from dateutil.relativedelta import relativedelta
 from typing import List, Dict, Any
@@ -260,6 +261,26 @@ def _cache_key(url: str, body: dict) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def _principal(headers: dict) -> str:
+    """Who is asking Azure (tenant + identity in the token).
+
+    Saved answers are kept per identity: figures one person's or one tenant's
+    credential was allowed to read are never handed to a different credential
+    that merely names the same subscription."""
+    token = str((headers or {}).get("Authorization") or "").removeprefix("Bearer ").strip()
+    try:
+        part = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        who = claims.get("oid") or claims.get("appid") or claims["sub"]
+        return f"{claims.get('tid', '')}:{who}"
+    except (IndexError, ValueError, KeyError, AttributeError, TypeError):
+        return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _query_key(url: str, headers: dict, body: dict) -> str:
+    return _cache_key(f"{_principal(headers)}|{url}", body)
+
+
 def _cache_get(key: str):
     hit = _cache.get(key)
     if not hit:
@@ -386,7 +407,7 @@ async def _post_query_serial(
 
 async def _run_paged_query(url: str, headers: dict, body: dict, timeout: int) -> List[dict]:
     """Execute a (possibly paged) query, using the cache when still warm."""
-    key = _cache_key(url, body)
+    key = _query_key(url, headers, body)
     from services.response_cache import refresh_requested
     # "Refresh from Azure" asks again for anything still moving; finished
     # months cannot change, so they stay saved.
@@ -422,12 +443,102 @@ async def _run_paged_query(url: str, headers: dict, body: dict, timeout: int) ->
             note_served(stored_at, stale=True)
             return payload
 
+    # A person is waiting: show the saved figures now and read the new ones in the
+    # background. Scheduled reads (no SERVED) and "Refresh from Azure" wait for Azure.
+    if not live and SERVED.get() is not None:
+        saved = await _saved_for_page(url, headers, body, key, stored)
+        if saved is not None:
+            payload, saved_at = saved
+            failed_at = _refresh_failed.get(key, 0.0)
+            if time.time() - saved_at < REVALIDATE_AFTER:
+                note_served(saved_at)
+            elif time.time() - failed_at < REFRESH_RETRY_AFTER:
+                note_served(saved_at, stale=True)
+            else:
+                note_served(saved_at)
+                note_updating()
+                _refresh_in_background(url, headers, body, timeout, key)
+            return payload
+
+    return await _read_shared(url, headers, body, timeout, key, patient=stored is None)
+
+
+# Saved figures older than this are read again in the background when a page shows them.
+REVALIDATE_AFTER = float(os.getenv("COST_REVALIDATE_AFTER") or 10 * 60)
+# After a failed background read, wait this long before asking Azure again.
+REFRESH_RETRY_AFTER = 90.0
+_refresh_failed: Dict[str, float] = {}
+_refresh_tasks: Dict[str, asyncio.Task] = {}
+
+
+async def _saved_for_page(url: str, headers: dict, body: dict, key: str, stored):
+    """(payload, saved_at) to show at once, or None when nothing is saved.
+
+    A period ending today is a new question every morning, so for it the answer
+    saved on one of the last days is used until today's arrives."""
+    memory = _cache.get(key)
+    if memory and (stored is None or memory[2] >= stored[2]):
+        return memory[1], memory[2]
+    if stored is not None:
+        return stored[0], stored[2]
+    period = body.get("timePeriod") or {}
+    end = _parse_api_date(period.get("to"))
+    start = _parse_api_date(period.get("from"))
+    if end is None or start is None or end != date.today():
+        return None
+    for back in range(1, 4):
+        earlier = end - relativedelta(days=back)
+        if earlier < start:
+            break
+        before = {**body, "timePeriod": {**period, "to": str(period["to"]).replace(end.isoformat(), earlier.isoformat())}}
+        hit = await cost_cache.load_with_age(_query_key(url, headers, before))
+        if hit is not None:
+            # Always older than REVALIDATE_AFTER in effect: today's figures are missing.
+            return hit[0], min(hit[2], time.time() - REVALIDATE_AFTER - 1)
+    return None
+
+
+def _refresh_in_background(url: str, headers: dict, body: dict, timeout: int, key: str) -> None:
+    if key in _refresh_tasks:
+        return
+
+    async def go():
+        SERVED.set(None)  # its own copy: never edits what the finished request reported
+        try:
+            await _read_shared(url, headers, body, timeout, key, patient=True, fallback=False)
+            _refresh_failed.pop(key, None)
+        except Exception as exc:  # noqa: BLE001
+            _refresh_failed[key] = time.time()
+            if len(_refresh_failed) > 1000:
+                _refresh_failed.pop(next(iter(_refresh_failed)))
+            if getattr(getattr(exc, "response", None), "status_code", None) == 403:
+                # Access was taken away: these figures are no longer theirs to see.
+                _cache.pop(key, None)
+                await cost_cache.forget(key)
+            logger.info("Background cost read failed: %s", type(exc).__name__)
+        finally:
+            _refresh_tasks.pop(key, None)
+
+    _refresh_tasks[key] = asyncio.create_task(go())
+
+
+async def _read_shared(url: str, headers: dict, body: dict, timeout: int, key: str,
+                       patient: bool, fallback: bool = True) -> List[dict]:
+    """Ask Azure, once, however many callers want the same answer."""
     # Several pages mounting at once ask for the same data. Let the first caller
     # do the work and have the rest await it, instead of firing duplicate
     # queries that only serve to trigger throttling.
     existing = _inflight.get(key)
     if existing is not None:
-        return await asyncio.shield(existing)
+        try:
+            return await asyncio.shield(existing)
+        except Exception:
+            # The read we joined may have been a background one, which has no fallback.
+            saved = await cost_cache.load_with_age(key) if fallback else None
+            if saved is None:
+                raise
+            note_served(saved[2], stale=True)
+            return saved[0]
 
     loop = asyncio.get_running_loop()
     future: asyncio.Future = loop.create_future()
@@ -435,7 +546,7 @@ async def _run_paged_query(url: str, headers: dict, body: dict, timeout: int) ->
     try:
         # Nothing cached anywhere, so a refusal here leaves the caller with no
         # answer at all. Wait for the turn instead of failing fast.
-        pages = await _fetch_pages(url, headers, body, timeout, key, patient=stored is None)
+        pages = await _fetch_pages(url, headers, body, timeout, key, patient=patient, fallback=fallback)
     except BaseException as exc:
         if not future.done():
             future.set_exception(exc)
@@ -452,6 +563,7 @@ async def _run_paged_query(url: str, headers: dict, body: dict, timeout: int) ->
 
 async def _fetch_pages(
     url: str, headers: dict, body: dict, timeout: int, key: str, patient: bool = False,
+    fallback: bool = True,
 ) -> List[dict]:
     pages: List[dict] = []
     next_url = url
@@ -461,7 +573,10 @@ async def _fetch_pages(
                 data = await _post_query(client, next_url, headers, body, patient)
                 pages.append(data)
                 next_url = data.get("properties", {}).get("nextLink")
-    except Exception:
+    except Exception as exc:
+        denied = getattr(getattr(exc, "response", None), "status_code", None) == 403
+        if denied or not fallback:
+            raise
         # Throttling, a transport blip or an Azure 5xx should never blank the
         # dashboard when we still hold a recent answer. Memory first because it
         # is free, then the durable copy, which is the one that survives the
@@ -479,7 +594,42 @@ async def _fetch_pages(
 
     _cache_put(key, pages, cost_cache.ttl_for(body))
     await cost_cache.store(key, pages, url=url, body=body)
+    await _store_months(url, headers, body, pages)
     return pages
+
+
+async def _store_months(url: str, headers: dict, body: dict, pages: List[dict]) -> None:
+    """Keep a several-month answer month by month as well, so the next read (and
+    "Refresh from Azure") only asks Azure for the month still being billed."""
+    period = body.get("timePeriod") or {}
+    if (body.get("dataset") or {}).get("granularity") != "Monthly" or not (period.get("from") and period.get("to")):
+        return
+    segments = month_segments(period["from"], period["to"])
+    if len(segments) < 2:
+        return
+    columns = ((pages[0].get("properties") or {}).get("columns") or []) if pages else []
+    names = [c.get("name") for c in columns]
+    index = next((names.index(n) for n in ("BillingMonth", "UsageDate", "Date") if n in names), None)
+    if index is None:
+        return
+    shards: List[List[list]] = [[] for _ in segments]
+    for page in pages:
+        props = page.get("properties") or {}
+        if [c.get("name") for c in props.get("columns") or []] != names:
+            return
+        for row in props.get("rows") or []:
+            digits = re.sub(r"\D", "", str(row[index]))[:6]
+            hit = next((i for i, (a, b) in enumerate(segments)
+                        if a[:7].replace("-", "") <= digits <= b[:7].replace("-", "")), None)
+            if len(digits) != 6 or hit is None:
+                return  # a row that fits no month: keep only the whole answer
+            shards[hit].append(row)
+    for (start, end), rows in zip(segments, shards):
+        shard = {**body, "timePeriod": {**period, "from": start, "to": end}}
+        shard_key = _query_key(url, headers, shard)
+        payload = [{"properties": {"columns": columns, "rows": rows}}]
+        _cache_put(shard_key, payload, cost_cache.ttl_for(shard))
+        await cost_cache.store(shard_key, payload, url=url, body=shard)
 
 
 def _build_date_range(months_back: int = 6) -> tuple[str, str]:
@@ -609,13 +759,16 @@ async def _query_months(
         cached_chunks = []
         for start, end in segments:
             shard_body = {**body, 'timePeriod': {'from': start, 'to': end}}
-            shard_key = _cache_key(url, shard_body)
+            shard_key = _query_key(url, headers, shard_body)
             pages = _cache_get(shard_key)
             if pages is None:
                 stored = await cost_cache.load_with_age(shard_key)
                 pages = stored[0] if stored and stored[1] else None
                 if pages is not None:
                     note_served(stored[2])
+            if pages is None and (start, end) == segments[-1]:
+                # Every finished month is already saved: only the last part is read.
+                pages = await _run_paged_query(url, headers, shard_body, timeout=timeout)
             if pages is None:
                 pages = await _run_paged_query(url, headers, body, timeout=timeout)
                 return [record for page in pages for record in _columnar_to_records(page)]

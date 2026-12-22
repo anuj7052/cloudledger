@@ -38,3 +38,33 @@ def open_(owner: int, sealed: str) -> str | None:
         return AESGCM(_key()).decrypt(raw[:12], raw[12:], f'workspace-{int(owner)}'.encode()).decode()
     except (InvalidTag, ValueError):
         return None
+
+
+class SecretUnreadable(Exception):
+    """A saved secret that this server's key cannot open."""
+
+
+def reveal(owner: int, stored: str) -> str:
+    """A stored tenant credential. Rows written before encryption are still plain."""
+    if not (stored or '').startswith(PREFIX):
+        return stored
+    value = open_(owner, stored)
+    if value is None:
+        raise SecretUnreadable
+    return value
+
+
+TENANT_SECRETS = (('service_principals', 'client_secret'), ('session_tokens', 'access_token'))
+
+
+async def seal_stored_tenant_secrets(db) -> int:
+    """Encrypt tenant credentials saved before they were encrypted. Safe to run again."""
+    done = 0
+    for table, column in TENANT_SECRETS:
+        async with db.execute(f"SELECT id, user_id, {column} AS value FROM {table} "
+                              f"WHERE user_id IS NOT NULL AND {column} NOT LIKE ?", (PREFIX + '%',)) as cursor:
+            rows = await cursor.fetchall()
+        for row in rows:
+            await db.execute(f"UPDATE {table} SET {column}=? WHERE id=?", (seal(row[1], row[2]), row[0]))
+            done += 1
+    return done

@@ -902,6 +902,10 @@ async def init_db():
             await db.execute(statement)
         for statement in _INDEXES:
             await db.execute(statement)
+        from services.secret_box import seal_stored_tenant_secrets
+        if not is_postgres(db):
+            await db.execute("PRAGMA secure_delete=ON")  # overwrite the plain values on disk
+        await seal_stored_tenant_secrets(db)
         await db.commit()
 
 

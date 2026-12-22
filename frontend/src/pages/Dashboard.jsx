@@ -43,16 +43,20 @@ export default function Dashboard() {
     // lands. The backend already paces queries per subscription, so starting
     // them together no longer risks a throttling burst, and the cards no
     // longer wait behind the slowest monthly summary.
-    Promise.allSettled([loadCosts(), loadPricing(), daily ? loadDailyCosts(null) : Promise.resolve()]);
+    let warm;
+    let left = false;
+    Promise.allSettled([loadCosts(), loadPricing(), daily ? loadDailyCosts(null) : Promise.resolve()])
+      .then(() => { if (!imported && !left) warm = setTimeout(() => useAppStore.getState().warmOtherPages(), 8000); });
     if (imported) return undefined;
     // Left open, the page asks Azure again every 15 minutes (when the tab is
     // visible), so the figures keep up without anyone pressing Refresh.
     const id = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       loadCosts({ force: true, auto: true });
+      loadPricing({ force: true });
       if (daily) loadDailyCosts(null, { force: true });
     }, 15 * 60 * 1000);
-    return () => clearInterval(id);
+    return () => { left = true; clearTimeout(warm); clearInterval(id); };
   }, [ready, selectedTenantId, selectedSubscriptionIds.join(','), dateKey, daily]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const series = useMemo(() => {

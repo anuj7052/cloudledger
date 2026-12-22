@@ -37,7 +37,7 @@ from core.config import settings
 log = logging.getLogger(__name__)
 
 VERSION = "v1"
-OPEN_TTL = 0              # selection still being billed: never cached, always asked of Azure
+OPEN_TTL = 0              # selection still being billed: not kept here (cost_cache serves it, with its age)
 SETTLED_TTL = 6 * 60 * 60  # every day selected ended more than 3 days ago
 MEMORY_LIMIT = 300
 
@@ -101,7 +101,7 @@ def cacheable(result: Any) -> bool:
     if result.get("errors"):
         return False
     coverage = result.get("coverage") or {}
-    return not (isinstance(coverage, dict) and (coverage.get("partial") or coverage.get("stale")))
+    return not (isinstance(coverage, dict) and (coverage.get("partial") or coverage.get("stale") or coverage.get("updating")))
 
 
 async def get(key: str) -> Any | None:

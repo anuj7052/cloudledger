@@ -245,3 +245,19 @@ async def test_bill_becomes_the_months_entry_with_the_full_amount(db, monkeypatc
     assert filled["entry_id"] == made["entry_id"] and filled["column"] == "distributor_amount"   # same month's entry gets the distributor side
     with pytest.raises(HTTPException):
         await billing.document_to_entry(doc["id"], body, other, db)
+    # The form sends every column; what the person typed is what is saved.
+    draft = (await billing.entry_draft(doc2["id"], one["id"], "2026-09", owner, db))["entry"]
+    assert draft["id"] == made["entry_id"] and draft["customer_amount"] == "1200"
+    typed = {"invoice_number": "INV-9", "customer_amount": "1250.50", "distributor_amount": "1180", "distributor": "Dist A",
+             "distributor_invoice": "D-7", "received_amount": "500", "received_on": "2026-10-02", "billing_type": "Monthly RI",
+             "payment_status": "part paid", "notes": "checked", "entry_id": draft["id"], "revision": draft["revision"]}
+    full = billing.ToEntryInput(**{**body.model_dump(exclude={"entry"}), "workload_id": one["id"], "entry": typed})
+    await billing.document_to_entry(doc2["id"], full, owner, db)
+    entry = await billing.one(db, "SELECT * FROM billing_ledger WHERE id=?", (made["entry_id"],))
+    assert {k: entry[k] for k in ("customer_amount", "distributor", "received_amount", "billing_type", "notes")} == {
+        "customer_amount": "1250.50", "distributor": "Dist A", "received_amount": "500", "billing_type": "Monthly RI", "notes": "checked"}
+    with pytest.raises(HTTPException) as exc:            # an old form never overwrites a newer edit
+        await billing.document_to_entry(doc2["id"], full, owner, db)
+    assert exc.value.status_code == 409
+    with pytest.raises(HTTPException):
+        await billing.entry_draft(doc["id"], one["id"], "2026-09", other, db)

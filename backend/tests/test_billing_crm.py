@@ -395,6 +395,35 @@ async def test_workspace_read_stores_tickets_of_unlinked_companies(db, monkeypat
     fake_fd.calls = 0
     await routes.sync_workspace_tickets(db, 1)
     assert fake_fd.calls == 1  # only the last 10 minutes are read again
+    # A ticket of a company not linked to any customer opens, for this workspace only.
+    ticket_id = report['tickets'][0]['id']
+
+    async def one_ticket(self, tid):
+        return {'id': tid, 'subject': 'Printer', 'status': 'Open', 'status_code': 2, 'description': 'Hello', 'conversations': []}
+    FD.ticket = one_ticket
+    assert (await routes.ticket(routes.UNLINKED, ticket_id, USER, db))['subject'] == 'Printer'
+    async with db.execute("SELECT subject, company FROM billing_crm_tickets WHERE customer_id='' AND ticket_id=?", (ticket_id,)) as cur:
+        assert tuple(await cur.fetchone()) == ('Printer', 'Zenith Labs')
+    with pytest.raises(crm.HTTPException) as err:
+        await routes.ticket(routes.UNLINKED, ticket_id, {**USER, 'account_id': 2}, db)
+    assert err.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_ticket_opens_when_the_crm_snapshot_cannot_be_read(db, fake, monkeypatch):  # noqa: F811
+    c = await customer_routes.create_customer(customer_routes.CustomerInput(name='Acme Retail'), USER, db)
+    await routes.link(c['id'], routes.LinkInput(account_id='77'), USER, db)
+
+    async def unreadable(owner, cid):
+        return None
+    written = []
+
+    async def write(*a):
+        written.append(a)
+    monkeypatch.setattr(crm, 'read_snapshot', unreadable)
+    monkeypatch.setattr(crm, 'write_snapshot', write)
+    assert (await routes.ticket(c['id'], 5, USER, db))['id'] == 5
+    assert written == []  # one ticket must not replace the customer's whole snapshot
 
 
 def test_tickets_get_a_suggested_area():

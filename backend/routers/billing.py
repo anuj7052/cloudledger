@@ -13,7 +13,7 @@ from typing import Literal
 
 import aiosqlite
 import httpx
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -21,6 +21,7 @@ from auth.dependencies import get_current_user, require_workspace_admin
 from core.config import settings
 from core.db import get_db
 from services.billing_files import file_response
+from services.billing_ledger import BILLING_TYPES
 from services import billing_invoices as invoices, billing_sharepoint as sp, workspace_config
 from services import billing_blob as blob
 from services import billing_ledger as ledger
@@ -258,39 +259,90 @@ async def review_document(document_id: str, body: ReviewInput, user=Depends(requ
     return {"status": "confirmed"}
 
 
+class BillEntryInput(BaseModel):
+    """Every column of the monthly entry, as the person left it in the form."""
+    invoice_number: str = Field(default="", max_length=200)
+    customer_amount: Decimal | None = Field(default=None, max_digits=18, decimal_places=4, allow_inf_nan=False)
+    distributor_amount: Decimal | None = Field(default=None, max_digits=18, decimal_places=4, allow_inf_nan=False)
+    usage_amount: Decimal | None = Field(default=None, max_digits=18, decimal_places=4, allow_inf_nan=False)
+    distributor: str = Field(default="", max_length=120)
+    distributor_invoice: str = Field(default="", max_length=200)
+    billing_type: Literal[BILLING_TYPES] = "Azure usage"
+    received_amount: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4, allow_inf_nan=False)
+    received_on: str = Field(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
+    payment_status: str = Field(default="", max_length=1000)
+    notes: str = Field(default="", max_length=4000)
+    amount_basis: Literal["unspecified", "gross", "net"] = "gross"
+    status: Literal["recorded", "needs_review"] = "recorded"
+    cost_scope: Literal["subscription", "tenant"] = "subscription"
+    # The entry this form was filled from and its revision, so another person's edit is not lost.
+    entry_id: str = Field(default="", max_length=64)
+    revision: int = Field(default=0, ge=0)
+
+
 class ToEntryInput(ReviewInput):
     workload_id: str = Field(default="", max_length=64)
+    entry: BillEntryInput | None = None
 
 
 # Which entry column a bill's full amount (before tax + tax) goes into, by bill type.
 ENTRY_TARGET = {"customer": ("customer_amount", "invoice_number"),
                 "distributor": ("distributor_amount", "distributor_invoice"),
                 "azure_usage": ("usage_amount", "")}
+ENTRY_COLUMNS = tuple(f for f in BillEntryInput.model_fields if f not in ("entry_id", "revision"))
+
+
+async def bill_for(db, owner, document_id):
+    row = await one(db, "SELECT * FROM billing_documents WHERE id=? AND owner_id=?", (document_id, owner))
+    if not row:
+        raise HTTPException(404, "Bill not found.")
+    return row
+
+
+async def entry_for(db, owner, row, workload_id, period):
+    """The entry a bill belongs on: the one already made from it, else that
+    subscription and month's entry whose amount is still empty, else None."""
+    if row["entry_id"]:
+        entry = await one(db, "SELECT * FROM billing_ledger WHERE id=? AND owner_id=?", (row["entry_id"], owner))
+        if entry and not await ledger.is_archived(db, owner, "entry", entry["id"]):
+            return entry
+    column = ENTRY_TARGET.get(row["kind"], ENTRY_TARGET["customer"])[0]
+    async with db.execute(f"SELECT * FROM billing_ledger WHERE owner_id=? AND customer_id=? AND workload_id=? AND period=? AND ({column} IS NULL OR {column}='') ORDER BY created_at",
+                          (owner, row["customer_id"], workload_id, period)) as cursor:
+        for entry in [dict(r) for r in await cursor.fetchall()]:
+            if not await ledger.is_archived(db, owner, "entry", entry["id"]):
+                return entry
+    return None
 
 
 @router.get("/documents/{document_id}/entry-targets")
 async def entry_targets(document_id: str, user=Depends(get_current_user), db=Depends(get_db)):
     """The customer's subscriptions a bill can be entered under."""
     owner = user["account_id"]
-    row = await one(db, "SELECT customer_id, entry_id FROM billing_documents WHERE id=? AND owner_id=?", (document_id, owner))
-    if not row:
-        raise HTTPException(404, "Bill not found.")
-    async with db.execute("SELECT id, name FROM billing_workloads WHERE owner_id=? AND customer_id=? ORDER BY name", (owner, row["customer_id"])) as cursor:
+    row = await bill_for(db, owner, document_id)
+    async with db.execute("SELECT id, name, distributor FROM billing_workloads WHERE owner_id=? AND customer_id=? ORDER BY name", (owner, row["customer_id"])) as cursor:
         works = [dict(r) for r in await cursor.fetchall()]
     works = [w for w in works if not await ledger.is_archived(db, owner, "workload", w["id"])]
-    entry = await one(db, "SELECT workload_id FROM billing_ledger WHERE id=? AND owner_id=?", (row["entry_id"], owner)) if row["entry_id"] else None
-    return {"workloads": works, "entry_id": row["entry_id"] if entry else "", "workload_id": entry["workload_id"] if entry else ""}
+    entry = await entry_for(db, owner, row, "", "") if row["entry_id"] else None
+    return {"workloads": works, "entry_id": entry["id"] if entry else "", "workload_id": entry["workload_id"] if entry else "",
+            "column": ENTRY_TARGET.get(row["kind"], ENTRY_TARGET["customer"])[0], "billing_types": list(BILLING_TYPES)}
+
+
+@router.get("/documents/{document_id}/entry-draft")
+async def entry_draft(document_id: str, workload_id: str, period: str = Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$"), user=Depends(get_current_user), db=Depends(get_db)):
+    """The saved entry this bill would be put on, so the form shows all its columns. Changes nothing."""
+    owner = user["account_id"]
+    entry = await entry_for(db, owner, await bill_for(db, owner, document_id), workload_id, period)
+    return {"entry": {k: entry.get(k) for k in (*ENTRY_COLUMNS, "id", "revision", "period", "currency")} if entry else None}
 
 
 @router.post("/documents/{document_id}/entry")
 async def document_to_entry(document_id: str, body: ToEntryInput, user=Depends(require_workspace_admin), db=Depends(get_db)):
-    """Confirm the bill with these amounts and put its full amount (including tax)
-    on the month's entry: the entry already made from this bill, else the entry of
-    that subscription and month whose amount is still empty, else a new entry."""
+    """Confirm the bill with these amounts and save the month's entry with every column
+    as the person left it. Without `entry`, only the full amount (including tax) and the
+    invoice number are put on the entry."""
     owner = user["account_id"]
-    row = await one(db, "SELECT * FROM billing_documents WHERE id=? AND owner_id=?", (document_id, owner))
-    if not row:
-        raise HTTPException(404, "Bill not found.")
+    row = await bill_for(db, owner, document_id)
     column, invoice_column = ENTRY_TARGET.get(row["kind"], ENTRY_TARGET["customer"])
     works = (await entry_targets(document_id, user, db))["workloads"]
     workload_id = body.workload_id or (works[0]["id"] if len(works) == 1 else "")
@@ -298,34 +350,37 @@ async def document_to_entry(document_id: str, body: ToEntryInput, user=Depends(r
         raise HTTPException(409, "Add a subscription for this customer first (Monthly billing → Subscriptions).")
     if workload_id not in {w["id"] for w in works}:
         raise HTTPException(422, "Choose which subscription this bill is for.")
-    await review_document(document_id, ReviewInput(**body.model_dump(include=set(ReviewInput.model_fields))), user, db)
+    entry = await entry_for(db, owner, row, workload_id, body.period)
+    form = body.entry
+    if form and (form.entry_id != (entry["id"] if entry else "") or (entry and form.revision != entry["revision"])):
+        raise HTTPException(409, "This month's entry changed since the form was opened. Check the columns again, then save.")
     total = str(body.net_amount + body.tax_amount)
     invoice = body.invoice_number.strip()
-    entry = None
-    if row["entry_id"]:
-        entry = await one(db, "SELECT * FROM billing_ledger WHERE id=? AND owner_id=?", (row["entry_id"], owner))
-    if entry is None:
-        entry = await one(db, f"SELECT * FROM billing_ledger WHERE owner_id=? AND workload_id=? AND period=? AND ({column} IS NULL OR {column}='') ORDER BY created_at LIMIT 1",
-                          (owner, workload_id, body.period))
     note = f"Amount from bill {row['filename']}"
+    if form:
+        data = form.model_dump()
+        fields = {k: (str(data[k]) if isinstance(data[k], Decimal) else data[k].strip() if isinstance(data[k], str) else data[k]) for k in ENTRY_COLUMNS}
+    else:
+        fields = {column: total, **({invoice_column: invoice} if invoice_column and invoice else {})}
+        if not entry:
+            fields.update(amount_basis="gross", notes=note)
+    fields.update(period=body.period, currency=body.currency)
+    await review_document(document_id, ReviewInput(**body.model_dump(include=set(ReviewInput.model_fields))), user, db)
     if entry:
-        sets = {column: total, "currency": body.currency}
-        if invoice_column and invoice:
-            sets[invoice_column] = invoice
-        await db.execute(f"UPDATE billing_ledger SET {','.join(f'{k}=?' for k in sets)},revision=revision+1,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_id=?",
-                         (*sets.values(), user["user_id"], entry["id"], owner))
-        await ledger.audit(db, owner, user["user_id"], "entry", entry["id"], "update", {k: entry[k] for k in sets}, {**sets, "source": note})
+        cursor = await db.execute(f"UPDATE billing_ledger SET {','.join(f'{k}=?' for k in fields)},workload_id=?,revision=revision+1,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_id=? AND revision=?",
+                                  (*fields.values(), workload_id, user["user_id"], entry["id"], owner, entry["revision"]))
+        if cursor.rowcount != 1:
+            raise HTTPException(409, "This month's entry changed since the form was opened. Check the columns again, then save.")
+        await ledger.audit(db, owner, user["user_id"], "entry", entry["id"], "update", {k: entry.get(k) for k in fields}, {**fields, "source": note})
         key, created = entry["id"], False
     else:
         key, created = str(uuid.uuid4()), True
-        fields = {"period": body.period, "currency": body.currency, column: total, "amount_basis": "gross", "notes": note,
-                  **({invoice_column: invoice} if invoice_column and invoice else {})}
         await db.execute(f"INSERT INTO billing_ledger(id,owner_id,customer_id,workload_id,{','.join(fields)},updated_by) VALUES(?,?,?,?,{','.join('?' for _ in fields)},?)",
                          (key, owner, row["customer_id"], workload_id, *fields.values(), user["user_id"]))
         await ledger.audit(db, owner, user["user_id"], "entry", key, "create", {}, {**fields, "source": note})
     await db.execute("UPDATE billing_documents SET entry_id=? WHERE id=? AND owner_id=?", (key, document_id, owner))
     await db.commit()
-    return {"entry_id": key, "created": created, "amount": total, "column": column, "workload_id": workload_id}
+    return {"entry_id": key, "created": created, "amount": fields.get(column) or "0", "column": column, "workload_id": workload_id}
 
 
 @router.delete("/documents/{document_id}")
@@ -364,11 +419,11 @@ async def read_document_again(document_id: str, user=Depends(require_workspace_a
     content = await blob.download(owner, row["customer_id"], row["item_id"])
     extension = Path(row["filename"]).suffix.lower() or ".pdf"
     try:
-        extracted, message = await asyncio.wait_for(invoices.extract_invoice(content, extension, await workspace_config.ocr(owner)), timeout=55)
+        extracted, message = await asyncio.wait_for(invoices.extract_invoice(content, extension, await workspace_config.ocr(owner), thorough=True), timeout=55)
     except (TimeoutError, ValueError):
         raise HTTPException(504, "Reading the file took too long. Enter the amounts by hand.") from None
     old = json.loads(row["extraction"] or "{}")
-    await db.execute("UPDATE billing_documents SET extraction=?,extraction_message=? WHERE id=? AND owner_id=?", (json.dumps({**old, **extracted}), message, document_id, owner))
+    await db.execute("UPDATE billing_documents SET extraction=?,extraction_message=? WHERE id=? AND owner_id=?", (json.dumps({**{k: v for k, v in old.items() if k not in ("confidence", "adds_up")}, **extracted}), message, document_id, owner))
     await db.commit()
     return document_output(await one(db, "SELECT * FROM billing_documents WHERE id=? AND owner_id=?", (document_id, owner)))
 

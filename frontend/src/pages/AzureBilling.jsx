@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { Trash2, ArrowLeft, ArrowUpRight, Building2, CalendarRange, FileText, Link2, CheckCircle2, Download, Eye, Layers, Mail, Upload, Settings, Handshake, History, FileSignature } from 'lucide-react';
 import Modal from '../components/Common/Modal';
+import BillEntryForm from '../components/Common/BillEntryForm';
 import * as api from '../api/client';
 import { errorMessage } from '../utils/apiError';
 import { billingMoney, billingMonth, documentStatus } from '../utils/billingPresentation';
@@ -44,9 +45,9 @@ function readAmounts(s) {
   const tax = num(s.tax_amount) ?? (total != null && net != null && total >= net ? total - net : null);
   return { total, net, tax };
 }
-function fillForm(f, s, document) {
+function fillForm(f, s, document, replace = false) {
   const { net, tax } = readAmounts(s);
-  return { ...f, invoice_number: s.invoice_number || f.invoice_number, period: s.period || f.period || document.period, currency: s.currency || f.currency || 'INR', net_amount: net != null ? fixed(net) : f.net_amount, tax_amount: tax != null ? fixed(tax) : (f.tax_amount || '0') };
+  return { ...f, invoice_number: s.invoice_number || f.invoice_number, period: s.period || f.period || document.period, currency: s.currency || f.currency || 'INR', net_amount: net != null ? fixed(net) : replace ? '' : f.net_amount, tax_amount: tax != null ? fixed(tax) : replace ? '' : (f.tax_amount || '0') };
 }
 
 function Review({ document, onSaved }) {
@@ -55,28 +56,22 @@ function Review({ document, onSaved }) {
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
-  const [targets, setTargets] = useState(null);
-  const [workloadId, setWorkloadId] = useState('');
-  const [made, setMade] = useState('');
+  const [note, setNote] = useState('');
   const { total, net, tax } = readAmounts(suggestion);
   const cur = suggestion.currency || document.currency || 'INR';
   const found = [['invoice_number', 'Invoice no.', suggestion.invoice_number], ['net_amount', 'Before tax', net], ['tax_amount', 'Tax', tax], ['total_amount', 'Total', total]].filter(([, , v]) => v != null && v !== '');
   const fillFrom = s => setForm(f => fillForm(f, s, document));
   const fillAll = () => fillFrom(suggestion);
-  // Read file again puts what it read straight into the form (nothing is saved).
-  const readAgain = async () => { setReading(true); setError(''); setMade(''); try { const d = await api.readBillingDocumentAgain(document.id); const s = d.extraction?.suggestions || {}; setSuggestion(s); fillFrom(s); } catch (err) { setError(errorMessage(err)); } finally { setReading(false); } };
-  useEffect(() => { let live = true; api.billingEntryTargets(document.id).then(t => { if (!live) return; setTargets(t); setWorkloadId(t.workload_id || (t.workloads.length === 1 ? t.workloads[0].id : '')); }).catch(() => {}); return () => { live = false; }; }, [document.id]);
-  const formTotal = (Number(form.net_amount) || 0) + (Number(form.tax_amount) || 0);
-  const canMake = form.net_amount !== '' && form.period && /^[A-Z]{3}$/.test(form.currency || '') && workloadId;
-  // Only on this click: confirms the bill and puts its full amount (before tax + tax) on the month's entry.
-  const makeEntry = async () => {
-    setBusy(true); setError(''); setMade('');
+  // Read file again replaces what was read before (never keeps an old wrong figure); nothing is saved.
+  const readAgain = async () => {
+    setReading(true); setError(''); setNote('');
     try {
-      const r = await api.billingDocumentToEntry(document.id, { ...form, tax_amount: form.tax_amount === '' ? '0' : form.tax_amount, workload_id: workloadId });
-      setTargets(t => ({ ...t, entry_id: r.entry_id }));
-      setMade(`${r.created ? 'Entry made' : 'Entry updated'}: ${billingMoney(r.amount, form.currency)} including tax, ${form.period}.`);
-      onSaved({ keepOpen: true });
-    } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+      const d = await api.readBillingDocumentAgain(document.id);
+      const s = d.extraction?.suggestions || {};
+      setSuggestion(s); setForm(f => fillForm(f, s, document, true));
+      setNote(d.extraction?.adds_up === false ? 'The amounts read do not add up. Correct them from the file before saving.'
+        : s.net_amount || s.total_amount ? 'Read again and filled in below. Check against the file.' : 'No amounts could be read from this file. Enter them by hand.');
+    } catch (err) { setError(errorMessage(err)); } finally { setReading(false); }
   };
   return <form className="space-y-4" onSubmit={async e => {
     e.preventDefault(); setBusy(true); setError('');
@@ -91,21 +86,12 @@ function Review({ document, onSaved }) {
           {found.length > 0 && <button type="button" onClick={fillAll} className="rounded-md bg-sky-600 px-2.5 py-1 font-semibold text-white hover:bg-sky-700">Fill from file</button>}
         </span>
       </div>
-      <p className="mt-1.5 text-[11px] text-slate-500">Fill from file puts the invoice number, before-tax amount and tax in the form. Check them against the PDF before you approve; nothing is saved until you do.</p>
+      <p className="mt-1.5 text-[11px] text-slate-500">Check these against the file before you approve; nothing is saved until you do.</p>
+      {note && <p role="status" className="mt-1 font-medium text-slate-300">{note}</p>}
     </div>
     <div className="grid gap-4 sm:grid-cols-2">{[['invoice_number', 'Invoice number', 'text'], ['period', 'Billing month', 'month'], ['currency', 'Currency, e.g. INR', 'text'], ['net_amount', 'Amount before tax', 'number'], ['tax_amount', 'Tax', 'number']].map(([key, label, type]) => <Field key={key} label={label} type={type} required={key !== 'invoice_number'} step={type === 'number' ? '.0001' : undefined} pattern={key === 'currency' ? '[A-Z]{3}' : undefined} value={form[key]} onChange={e => setForm({ ...form, [key]: key === 'currency' ? e.target.value.toUpperCase() : e.target.value })} />)}</div>
-    <div className="rounded-lg border border-orange-500/30 bg-orange-500/5 px-3 py-2.5 text-xs">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-semibold text-orange-700">Monthly entry</span>
-        <span className="tabular-nums text-slate-300">Full amount {billingMoney(formTotal, form.currency || cur)} (before tax + tax)</span>
-        {targets && targets.workloads.length > 1 && <select aria-label="Subscription" className="rounded-md border border-slate-700 bg-transparent px-2 py-1 text-slate-300" value={workloadId} onChange={e => setWorkloadId(e.target.value)}><option value="">Choose subscription…</option>{targets.workloads.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select>}
-        {targets && targets.workloads.length === 1 && <span className="text-slate-500">{targets.workloads[0].name}</span>}
-        <button type="button" onClick={makeEntry} disabled={busy || !canMake} className="ml-auto rounded-md bg-orange-600 px-2.5 py-1 font-semibold text-white hover:bg-orange-700 disabled:opacity-50">{targets?.entry_id ? 'Update entry' : 'Make entry'}</button>
-      </div>
-      <p className="mt-1.5 text-[11px] text-slate-500">{targets && !targets.workloads.length ? 'Add a subscription for this customer first (Monthly billing → Subscriptions).' : 'Approves this bill and puts the full amount on that month\'s entry (customer, distributor or usage side by bill type). Only when you click.'}</p>
-      {made && <p className="mt-1.5 font-medium text-emerald-600">{made}</p>}
-    </div>
-    {error && <BillingNotice error>{error}</BillingNotice>}<button className={primary} disabled={busy}>{busy ? 'Saving…' : 'Approve — amounts are right'}</button>
+    <BillEntryForm document={document} bill={form} disabled={busy || reading} onSaved={() => onSaved({ keepOpen: true })} />
+    {error && <BillingNotice error>{error}</BillingNotice>}<button className={secondary} disabled={busy}>{busy ? 'Saving…' : 'Approve bill only, without an entry'}</button>
   </form>;
 }
 

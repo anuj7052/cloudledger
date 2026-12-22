@@ -32,7 +32,7 @@ class WorkloadInput(BaseModel):
     revision: int = Field(default=1, ge=1)
 
 
-BILLING_TYPES = ('Azure usage', 'Monthly RI', 'One-time RI', 'Savings plan', 'Licence / subscription', 'Marketplace', 'Other')
+BILLING_TYPES = ledger.BILLING_TYPES
 
 
 class EntryInput(BaseModel):

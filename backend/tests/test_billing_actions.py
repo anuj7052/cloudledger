@@ -239,7 +239,8 @@ async def test_read_bill_again_only_changes_suggestions(db, monkeypatch):  # noq
     async def fake_download(owner, customer, path):
         return b'%PDF'
 
-    async def fake_extract(content, ext, ocr=None):
+    async def fake_extract(content, ext, ocr=None, thorough=False):
+        assert thorough
         return {'method': 'ocr', 'suggestions': {'invoice_number': 'INV-5', 'net_amount': '100.00', 'tax_amount': '18.00', 'total_amount': '118.00'}}, 'Read.'
     monkeypatch.setattr(bills.blob, 'download', fake_download)
     monkeypatch.setattr(bills.invoices, 'extract_invoice', fake_extract)

@@ -7,7 +7,7 @@ from services.azure_mgmt import (
 from models.schemas import (
     AddCostReaderTenantRequest, AddSessionTokenRequest, AddTenantRequest, TenantInfo,
 )
-from services import cost_reader, workspace_config
+from services import cost_reader, secret_box, workspace_config
 from core.db import get_db
 
 router = APIRouter(prefix="/api/tenants", tags=["tenants"])
@@ -238,7 +238,7 @@ async def add_session_token(
             expires_at=excluded.expires_at,
             account=excluded.account
         """,
-        (current_user["account_id"], tenant_id, name, body.access_token, expires_at, account),
+        (current_user["account_id"], tenant_id, name, secret_box.seal(current_user["account_id"], body.access_token), expires_at, account),
     )
     await db.commit()
 
@@ -288,7 +288,7 @@ async def add_tenant(
                 client_secret=excluded.client_secret
             """,
             (current_user["account_id"], body.tenant_id, body.tenant_name,
-             body.client_id, body.client_secret),
+             body.client_id, secret_box.seal(current_user["account_id"], body.client_secret)),
         )
         await db.commit()
     except Exception:

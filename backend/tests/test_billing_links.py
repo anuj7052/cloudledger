@@ -8,19 +8,19 @@ ADMIN = {'account_id': 1, 'user_id': 'one', 'actor_id': 1, 'can_administer': Tru
 
 
 def test_fuzzy_ignores_company_suffixes():
-    assert similarity('Zricks-Prod', 'Zricks.com Pvt Ltd') >= 0.6
-    assert similarity('AVIS India Mobility - Azure Plan', 'AVIS INDIA MOBILITY SOLUTIONS') >= 0.8
-    assert similarity('Contoso Dev', 'Ebix Cash Ltd.') < 0.6
+    assert similarity('Zentix-Prod', 'Zentix.com Pvt Ltd') >= 0.6
+    assert similarity('ORBI India Logistics - Azure Plan', 'ORBI INDIA LOGISTICS SOLUTIONS') >= 0.8
+    assert similarity('Contoso Dev', 'Kappa Pay Ltd.') < 0.6
 
 
 @pytest.mark.asyncio
 async def test_auto_map_writes_po_notes_and_manual_fix(db):  # noqa: F811
-    zr = await customer_routes.create_customer(customer_routes.CustomerInput(name='Zricks.com Pvt Ltd'), ADMIN, db)
-    eb = await customer_routes.create_customer(customer_routes.CustomerInput(name='Ebix Cash Ltd.'), ADMIN, db)
+    zr = await customer_routes.create_customer(customer_routes.CustomerInput(name='Zentix.com Pvt Ltd'), ADMIN, db)
+    eb = await customer_routes.create_customer(customer_routes.CustomerInput(name='Kappa Pay Ltd.'), ADMIN, db)
     wz = await ledger_routes.create_workload(zr['id'], ledger_routes.WorkloadInput(name='Azure Plan'), ADMIN, db)
     we = await ledger_routes.create_workload(eb['id'], ledger_routes.WorkloadInput(name='Azure Plan'), ADMIN, db)
     svc = await services.create_service(zr['id'], services.ServiceInput(workload_id=wz['id'], name='VM D4s', po_number='PO-9', boq_ref='BOQ 2', activated_on='2026-06-10', monthly_cost='5000'), ADMIN, db)
-    out = await routes.suggest(routes.SuggestInput(tenant_id='t1', subscriptions=[{'id': 's1', 'name': 'Zricks Production'}, {'id': 's2', 'name': 'Random Lab'}]), ADMIN, db)
+    out = await routes.suggest(routes.SuggestInput(tenant_id='t1', subscriptions=[{'id': 's1', 'name': 'Zentix Production'}, {'id': 's2', 'name': 'Random Lab'}]), ADMIN, db)
     first, second = out['items']
     assert first['customer_id'] == zr['id'] and first['workload_id'] == wz['id'] and first['method'] == 'auto'
     assert second['method'] == 'none'
@@ -40,14 +40,14 @@ async def test_auto_map_writes_po_notes_and_manual_fix(db):  # noqa: F811
 
 def test_subscription_chosen_by_distinguishing_word():
     from services.billing_links import best_match
-    customers = [{'id': 'm', 'name': 'Millennium Semiconductors India Pvt.Ltd'}, {'id': 'z', 'name': 'Zricks.com Pvt Ltd'}]
+    customers = [{'id': 'm', 'name': 'Northwind Instruments India Pvt.Ltd'}, {'id': 'z', 'name': 'Zentix.com Pvt Ltd'}]
     workloads = [{'id': 'it', 'customer_id': 'm', 'name': 'Azure Subscription - IT Subscription'},
                  {'id': 'ai', 'customer_id': 'm', 'name': 'Azure Subscription - AI Subscription'},
                  {'id': 'sap', 'customer_id': 'm', 'name': 'Azure Subscription - SAP Subscription'}]
-    for azure, want in [('Millennium Semiconductors - IT Subscription', 'it'), ('Millennium Semiconductors - AI Subscription', 'ai'), ('Millennium Semiconductors - SAP Subscription', 'sap')]:
+    for azure, want in [('Northwind Instruments - IT Subscription', 'it'), ('Northwind Instruments - AI Subscription', 'ai'), ('Northwind Instruments - SAP Subscription', 'sap')]:
         got = best_match(azure, customers, workloads)
         assert got['customer_id'] == 'm' and got['workload_id'] == want, (azure, got)
-    assert best_match('Millennium Semiconductors - Dev', customers, workloads)['workload_id'] == ''
+    assert best_match('Northwind Instruments - Dev', customers, workloads)['workload_id'] == ''
 
 
 @pytest.mark.asyncio

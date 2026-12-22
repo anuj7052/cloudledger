@@ -12,6 +12,7 @@ from fastapi import HTTPException
 MONTHS = {name: index for index, name in enumerate(
     ('january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'), 1)}
 WORKLOAD_FIELDS = ('name', 'po_id', 'po_date', 'period_start', 'period_end', 'frequency', 'plan_name', 'requirement_id', 'distributor', 'notes')
+BILLING_TYPES = ('Azure usage', 'Monthly RI', 'One-time RI', 'Savings plan', 'Licence / subscription', 'Marketplace', 'Other')
 ENTRY_FIELDS = ('period', 'currency', 'invoice_number', 'customer_amount', 'distributor_amount', 'usage_amount', 'payment_status', 'notes', 'amount_basis', 'status')
 
 

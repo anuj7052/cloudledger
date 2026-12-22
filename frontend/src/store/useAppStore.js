@@ -1,8 +1,8 @@
 import { create } from 'zustand';
-import { fetchTenants, fetchSubscriptions, fetchCosts, fetchCostRows, fetchServices, fetchRgCosts, fetchDailyCosts, fetchBandwidth, fetchMe, fetchOrphaned, fetchPricing, fetchCompute, fetchActivity, fetchPolicy, fetchDefender, fetchAdvisor, fetchAccessReview, fetchRoleAssignments, requestFreshData } from '../api/client';
+import { fetchTenants, fetchSubscriptions, fetchCosts, fetchCostRows, fetchServices, fetchRgCosts, fetchDailyCosts, fetchBandwidth, fetchMe, fetchOrphaned, fetchPricing, fetchCompute, fetchActivity, fetchPolicy, fetchDefender, fetchAdvisor, fetchAccessReview, fetchRoleAssignments, requestFreshData, wantsFreshData } from '../api/client';
 import { buildBandwidthSummary, buildCostSummary, buildRgSummary, buildServiceList, filterRows, mergeImports } from '../utils/importAnalytics';
 import { readSavedViews, removeView, saveView, writeSavedViews } from '../utils/costExplorer';
-import { readCache, readPrefs, writeCache, writePrefs, evictApiCache, rememberAccount } from '../utils/persistCache';
+import { readCache, readPrefs, writeCache, writePrefs, rememberAccount } from '../utils/persistCache';
 import { dedupeRequest as dedupe, partialResponse as isPartial } from '../utils/queryRequest';
 
 /**
@@ -89,16 +89,39 @@ function partialRetryDelay(data) {
   return Math.min(match ? Number(match[1]) : 5, 30);
 }
 
-// Cost figures are always asked of Azure again: the saved copy is painted at
-// once so the page is never blank, then replaced by the live answer. Only
-// slow-moving lists (tenants, policy, ...) may skip the network while fresh.
+// Cost figures: the browser's copy is painted at once, then the server's saved
+// figures, then (followUp) the ones it is reading from Azure in the background.
+// Only slow-moving lists (tenants, policy, ...) may skip the network while fresh,
+// and not after Refresh.
 const LIVE = /^(costs|rg|daily|rows|bandwidth|services|pricing):/;
+
+// The server answered with saved figures and is reading newer ones: ask again
+// until they arrive, quietly, one chain per question.
+const FOLLOW_UP_SECONDS = [5, 8, 12, 20, 30, 45, 60];
+const following = new Set();
+const warmed = new Map();
+
+export function followUp(key, run, apply, step = 0) {
+  if (step >= FOLLOW_UP_SECONDS.length || (step === 0 && following.has(key))) return;
+  following.add(key);
+  setTimeout(async () => {
+    try {
+      const data = await dedupe(key, run);
+      writeCache(key, data, { stale: isPartial(data) });
+      const more = data?.__updating && step + 1 < FOLLOW_UP_SECONDS.length;
+      // Stop saying "reading" once this chain gives up.
+      apply(more || !data?.coverage?.updating ? data : { ...data, coverage: { ...data.coverage, updating: false } }, { fromCache: false });
+      if (more) { followUp(key, run, apply, step + 1); return; }
+    } catch { /* the saved figures stay on screen */ }
+    following.delete(key);
+  }, FOLLOW_UP_SECONDS[step] * 1000);
+}
 
 async function cached(key, run, apply, { force = false } = {}) {
   const hit = force ? null : readCache(key);
   if (hit) {
     apply(hit.value, { fromCache: true });
-    if (hit.fresh && !isPartial(hit.value) && !LIVE.test(key)) return hit.value;
+    if (hit.fresh && !isPartial(hit.value) && !LIVE.test(key) && !wantsFreshData()) return hit.value;
   }
 
   let lastErr;
@@ -108,6 +131,7 @@ async function cached(key, run, apply, { force = false } = {}) {
       const data = await dedupe(key, run);
       writeCache(key, data, { stale: isPartial(data) });
       apply(data, { fromCache: false });
+      if (data?.__updating) followUp(key, run, apply);
       if (!isPartial(data)) return data;
       // Show the partial answer now, then quietly go back for the rest.
       partial = data;
@@ -465,7 +489,11 @@ export const useAppStore = create((set, get) => ({
       await cached(
         key,
         () => fetchCosts(payload),
-        (data) => { if (isCurrent()) set({ costData: data, costLoading: false, costError: null }); },
+        (data) => {
+          if (!isCurrent()) return;
+          set({ costData: data, costLoading: false, costError: null });
+          if (data.coverage?.stale) get().scheduleThrottledCostRetry();
+        },
         opts,
       );
       if (isCurrent()) {
@@ -558,6 +586,21 @@ export const useAppStore = create((set, get) => ({
   },
 
   setCostData: (data) => set({ costData: data }),
+
+  // Once the page being looked at is ready, read what the other cost pages need,
+  // one at a time, so they open at once. At most every 30 minutes per selection.
+  warmOtherPages: async () => {
+    const s = get();
+    if (s.imported || !s.selectedTenantId || !s.selectedSubscriptionIds.length) return;
+    const scope = `${selectionKey(s)}|${s.dateKey}`;
+    if (Date.now() - (warmed.get(scope) || 0) < 30 * 60 * 1000) return;
+    warmed.set(scope, Date.now());
+    for (const load of ['loadRgCosts', 'loadBandwidth', 'loadCostRows']) {
+      if (`${selectionKey(get())}|${get().dateKey}` !== scope || document.visibilityState !== 'visible') return;
+      if (get().costData?.coverage?.stale) return; // Azure is busy: leave its limit for the page
+      await get()[load]();
+    }
+  },
 
   // ── Resource Group Data ──
   rgData: null,
@@ -1147,13 +1190,13 @@ export const useAppStore = create((set, get) => ({
 
   // ── Refresh ──
   /**
-   * Throw away every cached API answer and re-fetch what is on screen.
+   * Read from Azure again everything that is loaded.
    *
-   * Pressing Refresh has to mean "go and ask Azure again". Forcing only the
-   * loaders for the current page left every other page serving a stale copy
-   * from localStorage, so the cache is emptied first and each dataset the store
-   * already holds is re-requested with the cache bypassed. Pages that are not
-   * loaded yet simply have nothing cached to re-serve when they mount.
+   * Pressing Refresh has to mean "go and ask Azure again", for every figure on
+   * screen together: refreshing only the monthly totals left the daily chart
+   * and the price cards on older figures. The figures already shown stay until
+   * the new ones arrive. Finished months come from the database; everything
+   * still being billed is read from Azure.
    *
    * An uploaded file and the BOQ list are the user's own data, not an Azure
    * answer, so they survive.
@@ -1161,14 +1204,15 @@ export const useAppStore = create((set, get) => ({
   refreshAll: async () => {
     const s = get();
     requestFreshData();
-    evictApiCache();
     if (s.imported) {
       s.recomputeImported();
       return;
     }
     if (!s.selectedTenantId || s.selectedSubscriptionIds.length === 0) return;
     const force = { force: true };
-    const jobs = [s.loadCosts(force), s.loadBandwidth(force), s.loadCostRows(force)];
+    const jobs = [s.loadCosts(force)];
+    if (s.bandwidthData) jobs.push(s.loadBandwidth(force));
+    if (s.rowsData) jobs.push(s.loadCostRows(force));
     if (s.activeServices.length) jobs.push(s.loadServices(force));
     if (s.rgData) jobs.push(s.loadRgCosts(force));
     if (s.orphanedData) jobs.push(s.loadOrphaned(force));

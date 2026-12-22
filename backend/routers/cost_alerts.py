@@ -111,6 +111,8 @@ async def put_subscription(tenant_id: str, subscription_id: str, body: SubBody,
 
 
 async def _refresh(owner, user):
+    from services.coverage import SERVED
+    SERVED.set(None)  # not a page load: always read Azure, never saved figures
     db = await db_module.connect()
     try:
         await cost_alerts.ensure(db)

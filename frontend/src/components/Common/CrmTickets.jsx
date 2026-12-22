@@ -56,7 +56,9 @@ function ThreadMessage({ m, open, onToggle }) {
   </li>;
 }
 
-export function TicketDialog({ customerId, ticketId, canEdit, onClose, onChanged }) {
+export function TicketDialog({ customerId: customer, ticketId, canEdit, onClose, onChanged }) {
+  // A ticket of a company not linked to any customer still opens.
+  const customerId = customer || '__unlinked__';
   const [t, setT] = useState(null);
   const [error, setError] = useState('');
   const [text, setText] = useState('');

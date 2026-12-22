@@ -28,10 +28,18 @@ from typing import List
 import aiosqlite
 from fastapi import HTTPException
 
-from services import azure_names, cost_reader, workspace_config
+from services import azure_names, cost_reader, secret_box, workspace_config
 from services.azure_mgmt import get_sp_token, is_expired, list_subscriptions
 
 log = logging.getLogger(__name__)
+
+
+def _reveal(account_id: int, stored: str) -> str:
+    try:
+        return secret_box.reveal(account_id, stored)
+    except secret_box.SecretUnreadable:
+        raise HTTPException(status_code=409, detail="The saved credential for this tenant cannot be opened any more. "
+                                                    "Add the tenant again in Settings.") from None
 
 
 async def resolve_tenant_token(
@@ -56,7 +64,7 @@ async def resolve_tenant_token(
                     "Paste a fresh one in Settings, or remove it to fall back to your own sign-in."
                 ),
             )
-        return row["access_token"]
+        return _reveal(account_id, row["access_token"])
 
     if tenant_id == current_user.get("tenant_id"):
         # The delegated Azure token, not the one that proved who they are. In
@@ -94,8 +102,9 @@ async def resolve_tenant_token(
             ),
         )
 
+    secret = _reveal(account_id, row["client_secret"])
     try:
-        return get_sp_token(tenant_id, row["client_id"], row["client_secret"])
+        return get_sp_token(tenant_id, row["client_id"], secret)
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 

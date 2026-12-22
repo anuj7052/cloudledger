@@ -71,9 +71,9 @@ SETTLED_TTL_SECONDS = int(os.getenv("COST_CACHE_SETTLED_TTL") or 30 * 24 * 60 * 
 # background refreshes was guaranteed to find an expired entry and go to Azure,
 # which made the two caches combine into no cache at all for anyone who left a
 # tab open.
-# Zero: a window still being billed is always asked of Azure, so every page shows
-# the same, newest figures. The copy is still stored, only as the fallback when
-# Azure refuses (shown with a "saved at" warning).
+# Zero: a window still being billed is never "fresh". Pages get the saved copy at
+# once and cost_client reads Azure again in the background (REVALIDATE_AFTER);
+# "Refresh from Azure" and the scheduled reads always ask Azure.
 OPEN_TTL_SECONDS = int(os.getenv("COST_CACHE_OPEN_TTL") or 0)
 
 # Kept usable well past expiry so a throttled or offline refresh still renders
@@ -310,6 +310,16 @@ async def store(key: str, payload: Any, *, url: str, body: dict) -> None:
             await db.commit()
     except Exception as exc:
         logger.debug("Cost cache write failed: %s", exc)
+
+
+async def forget(key: str) -> None:
+    """Drop one saved answer (its reader lost access in Azure)."""
+    try:
+        async with _connect() as db:
+            await db.execute("DELETE FROM cost_cache WHERE cache_key = ?", (key,))
+            await db.commit()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Cost cache delete failed: %s", exc)
 
 
 async def prune() -> int:

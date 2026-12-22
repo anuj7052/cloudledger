@@ -265,7 +265,7 @@ app.add_middleware(
         "X-Graph-Token", "X-Azure-Token", "X-Refresh", "X-Change-Reason",
     ],
     expose_headers=[
-        "X-Request-ID", "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After",
+        "X-Request-ID", "X-RateLimit-Limit", "X-RateLimit-Remaining", "Retry-After", "X-Data-Updating",
     ],
 )
 

@@ -388,7 +388,7 @@ const FRESH_KEY = 'aca:fresh-until';
 export function requestFreshData(windowMs = 30000) {
   try { window.sessionStorage.setItem(FRESH_KEY, String(Date.now() + windowMs)); } catch { /* storage blocked */ }
 }
-function wantsFreshData() {
+export function wantsFreshData() {
   try { return Number(window.sessionStorage.getItem(FRESH_KEY) || 0) > Date.now(); } catch { return false; }
 }
 
@@ -502,10 +502,20 @@ api.interceptors.response.use(
     // A working request proves the sign-in recovered, so let the next lapse
     // have its own attempt instead of inheriting this one's spent marker.
     clearRecoveryMark();
+    // Saved figures were sent while newer ones are read in the background.
+    // Not enumerable, so it is never written to the browser's saved copy.
+    if (res.headers?.['x-data-updating'] === '1' && res.data && typeof res.data === 'object') {
+      Object.defineProperty(res.data, '__updating', { value: true, configurable: true });
+    }
     return res;
   },
-  (err) => {
+  async (err) => {
     inflight.end(err.config?.__inflightId);
+    // A failed file download carries its explanation as a file: read it, so the
+    // person sees the reason instead of "Request failed with status code 503".
+    if (typeof Blob !== 'undefined' && err.response?.data instanceof Blob) {
+      try { err.response.data = JSON.parse(await err.response.data.text()); } catch { /* not JSON */ }
+    }
     if (err.response?.status === 401) {
       const detail = errorMessage(err);
 
@@ -1037,6 +1047,7 @@ export const billingItemHistory = (kind, id) => api.get(`/billing/ledger/${kind}
 export const uploadBillingDocument = async (id, form, provider) => api.post(`/billing/customers/${encodeURIComponent(id)}/documents`, form, { headers: provider === 'azure_blob' ? {} : await billingFileHeaders(), timeout: 180000 }).then(r => r.data);
 export const reviewBillingDocument = (id, body) => api.put(`/billing/documents/${encodeURIComponent(id)}/review`, body).then(r => r.data);
 export const billingEntryTargets = id => api.get(`/billing/documents/${encodeURIComponent(id)}/entry-targets`).then(r => r.data);
+export const billingEntryDraft = (id, workload_id, period) => api.get(`/billing/documents/${encodeURIComponent(id)}/entry-draft`, { params: { workload_id, period } }).then(r => r.data);
 export const billingDocumentToEntry = (id, body) => api.post(`/billing/documents/${encodeURIComponent(id)}/entry`, body).then(r => r.data);
 export const readBillingDocumentAgain = id => api.post(`/billing/documents/${encodeURIComponent(id)}/read`, null, { timeout: 90000 }).then(r => r.data);
 export const deleteBillingDocument = id => api.delete(`/billing/documents/${encodeURIComponent(id)}`).then(r => r.data);

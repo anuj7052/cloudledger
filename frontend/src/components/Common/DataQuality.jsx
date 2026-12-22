@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronDown, Clock, Database, RefreshCw } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { requestFreshData } from '../../api/client';
 
 /**
  * What a number on this page actually covers.
@@ -30,7 +29,8 @@ function when(iso) {
   if (!iso) return null;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return date.toDateString() === new Date().toDateString() ? time : `${date.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`;
 }
 
 /**
@@ -73,6 +73,9 @@ export default function DataQuality({ coverage, className = '', leading = null }
   const retryAt = useAppStore(s => s.costRetryAt);
   const costLoading = useAppStore(s => s.costLoading);
   const loadCosts = useAppStore(s => s.loadCosts);
+  const refreshAll = useAppStore(s => s.refreshAll);
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = async () => { setRefreshing(true); try { await refreshAll(); } finally { setRefreshing(false); } };
   const secondsLeft = useCountdown(retryAt);
 
   // No coverage means the caller has not wired it yet. Rendering a confident
@@ -85,7 +88,7 @@ export default function DataQuality({ coverage, className = '', leading = null }
 
   const {
     source, fetched_at: fetchedAt, requested_subscriptions: requested,
-    succeeded_subscriptions: succeeded, partial, errors = [], stale,
+    succeeded_subscriptions: succeeded, partial, errors = [], stale, updating,
   } = coverage;
   const ageMin = fetchedAt ? Math.max(0, Math.round((now - new Date(fetchedAt).getTime()) / 60000)) : null;
   const age = ageMin == null ? '' : ageMin < 1 ? 'just now' : ageMin < 60 ? `${ageMin} min ago` : `${Math.round(ageMin / 60)} h ago`;
@@ -125,10 +128,15 @@ export default function DataQuality({ coverage, className = '', leading = null }
             {stale ? `Azure is busy — showing figures saved at ${time} (${age}); trying again on its own` : `From Azure at ${time} (${age})`}
           </span>
         )}
-        {!costLoading && (
-          <button type="button" onClick={() => { requestFreshData(); loadCosts({ force: true }); }}
-            className="flex items-center gap-1.5 font-medium text-[#c2410c] transition hover:text-[#ea580c]">
-            <RefreshCw className="h-3.5 w-3.5" />Refresh from Azure
+        {updating && !refreshing && (
+          <span role="status" className="flex items-center gap-1.5 text-slate-500">
+            <RefreshCw className="h-3.5 w-3.5 animate-spin" />Reading newer figures from Azure…
+          </span>
+        )}
+        {(refreshing || !costLoading) && (
+          <button type="button" onClick={refresh} disabled={refreshing}
+            className="flex items-center gap-1.5 font-medium text-[#c2410c] transition hover:text-[#ea580c] disabled:opacity-60">
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />{refreshing ? 'Reading from Azure…' : 'Refresh from Azure'}
           </button>
         )}
 

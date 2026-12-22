@@ -44,8 +44,9 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         )
 
         request.state.request_id = request_id
-        from services.coverage import track_served
+        from services.coverage import SERVED, track_served
         track_served()  # what age of Azure figures this request ends up showing
+        served = SERVED.get()
         token = request_id_var.set(request_id)
         account_token = account_id_var.set("")
 
@@ -69,6 +70,9 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
 
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         response.headers["X-Request-ID"] = request_id
+        if served.get("updating"):
+            # Saved figures were sent; the page asks again shortly for the new ones.
+            response.headers["X-Data-Updating"] = "1"
 
         # The query string is omitted deliberately: it is a common place for a
         # pasted token to appear, and the path alone is enough to trace a route.

@@ -49,6 +49,52 @@ def _figures(line):
     return out
 
 
+GST_RATES = tuple(Decimal(r) / 100 for r in ("5", "12", "18", "28", "40"))
+ROUNDING = Decimal("1.00")  # invoices round the total to the rupee
+
+
+def adds_up(values):
+    """True / False when before tax + tax does / does not make the total; None when one is missing."""
+    try:
+        net, tax, total = (Decimal(str(values[k])) for k in ("net_amount", "tax_amount", "total_amount"))
+    except (KeyError, ArithmeticError):
+        return None
+    return abs(net + tax - total) <= ROUNDING
+
+
+def _reconcile(figures, net, tax, total):
+    """The (net, tax, total) the document itself supports, when the labelled ones do not.
+
+    A label on a crowded table row can pick up a neighbouring figure. The three amounts
+    are only replaced by figures printed in the document that add up at a GST rate."""
+    known = sum(v is not None for v in (net, tax, total))
+    if known == 3 and abs(net + tax - total) <= ROUNDING:
+        return None
+    if not known:
+        return None
+    pool = sorted(set(figures), reverse=True)[:80]
+    best = None
+    for t in pool:
+        for n in pool:
+            if n >= t:
+                continue
+            gap = t - n
+            if not any(abs(n * rate - gap) <= ROUNDING for rate in GST_RATES):
+                continue
+            # The tax itself, or its CGST / SGST halves, must be printed too.
+            printed = next((x for x in pool if abs(x - gap) <= ROUNDING), None)
+            half = next((x for x in pool if abs(x * 2 - gap) <= ROUNDING), None)
+            if printed is None and half is None:
+                continue
+            agrees = (n == net) + (t == total) + (tax is not None and abs(gap - tax) <= ROUNDING)
+            if not agrees:
+                continue
+            score = (agrees, t)
+            if best is None or score > best[0]:
+                best = (score, (n, printed if printed is not None else half * 2, t))
+    return best[1] if best else None
+
+
 def amounts(text):
     """Net (before tax), tax and total read from invoice text, line by line.
 
@@ -109,6 +155,9 @@ def amounts(text):
     tax = max(found["tax"]) if found["tax"] else None
     if tax is None and (found["igst"] or (found["cgst"] and found["sgst"])):
         tax = found["igst"][-1] if found["igst"] else found["cgst"][-1] + found["sgst"][-1]
+    checked = _reconcile([v for ln in lines if not IN_WORDS.search(ln) for v in _figures(ln)], net, tax, total)
+    if checked:
+        net, tax, total = checked
     if net is not None and total is not None and net > total:
         net, total = (total, net) if tax is None else (net, None)
     if net is None and total is not None and tax is not None and tax < total:
@@ -124,16 +173,37 @@ def amounts(text):
     return out
 
 
-INVOICE_NO = re.compile(r"(?:tax\s*)?(?:invoice|inv\.?|bill)\s*(?:number|no\.?|num|#|id)\s*[:#\-.]?\s*([A-Za-z0-9][A-Za-z0-9/\-_.]{1,40})", re.I)
+INVOICE_NO = re.compile(r"(?<!way )(?<!way-)(?:tax\s*)?(?:invoice|inv\.?|bill)\s*(?:number|no\.?|num|#|id)\s*[:#\-.]?\s*([A-Za-z0-9][A-Za-z0-9/\-_.]{1,40})", re.I)
+
+
+DATE = re.compile(r"\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3,9})[-/. ,]+\d{2,4}|\d{4}-\d{2}-\d{2}")
+HEADER_NO = re.compile(r"^(?:tax\s*)?invoice\s*(?:number|no\.?|#)(?=\s|$)", re.I)
+MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+PERIOD = re.compile(r"(?:(?:billing|service|usage)\s*(?:period|month)|for\s+the\s+month(?:\s+of)?)\s*[:\-]?\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s,'\-]*(20\d{2}|\d{2})\b", re.I)
+
+
+def invoice_number(text):
+    lines = (text or "").splitlines()
+    for i, line in enumerate(lines):
+        for match in INVOICE_NO.finditer(line):
+            value = match[1].rstrip(".-/")
+            if re.search(r"\d", value) and not DATE.fullmatch(value):
+                return value
+        # A header row ("Invoice No.   Dated") with its values on the next line.
+        if HEADER_NO.search(line.strip()) and i + 1 < len(lines):
+            first = (lines[i + 1].split() or [""])[0].strip(":#").rstrip(".-/")
+            if re.search(r"\d", first) and len(first) >= 2 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9/\-_.]*", first) and not DATE.match(lines[i + 1].strip()):
+                return first
+    return ""
 
 
 def suggestions(text):
     out = {}
-    for match in INVOICE_NO.finditer(text or ""):
-        value = match[1].rstrip(".-/")
-        if re.search(r"\d", value) and not re.fullmatch(r"(?:date|dated|dt)", value, re.I):
-            out["invoice_number"] = value
-            break
+    if number := invoice_number(text):
+        out["invoice_number"] = number
+    if period := PERIOD.search(text or ""):  # only when the bill says its month in words
+        year = int(period[2]) + (2000 if len(period[2]) == 2 else 0)
+        out["period"] = f"{year}-{MONTHS[period[1].lower()]:02d}"
     out.update(amounts(text))
     currency = re.search(r"\b(INR|USD|EUR|GBP|AUD|CAD|AED|SGD)\b", text or "")
     if currency:
@@ -163,27 +233,67 @@ def read_text(content, extension):
     return ""
 
 
-async def extract_invoice(content, extension, ocr=None):
-    """ocr: (endpoint, key) of the workspace (workspace_config.ocr), or None for no OCR."""
+async def extract_invoice(content, extension, ocr=None, thorough=False):
+    """ocr: (endpoint, key) of the workspace (workspace_config.ocr), or None for no OCR.
+
+    thorough (Read file again): never settles for the first reading. The file's own text
+    and OCR are both read, and the one whose amounts add up is used."""
     try:
         text = await asyncio.to_thread(read_text, content, extension)
     except Exception:
         text = ""
+    found = suggestions(text) if text.strip() else {}
+    scannable = extension not in (".csv", ".xlsx")
     if text.strip():
-        found = suggestions(text)
+        good = adds_up(found) is True if thorough else (found.get("net_amount") or found.get("total_amount"))
         # A PDF whose text layer has no readable total (scanned pages with a thin text
         # layer, amounts drawn as images) is worth sending to OCR when it is connected.
-        if found.get("net_amount") or found.get("total_amount") or extension != ".pdf" or not ocr:
-            return {"method": "embedded_text", "suggestions": found}, "Review extracted suggestions against the original document. Only the first 10 PDF pages / 500 spreadsheet rows were inspected."
-    if extension in (".csv", ".xlsx"):
+        if not (ocr and scannable) or (good and not thorough) or (extension != ".pdf" and not thorough):
+            return _with_check("embedded_text", found, "Review extracted suggestions against the original document. Only the first 10 PDF pages / 500 spreadsheet rows were inspected.")
+    if not scannable:
         return {"method": "manual", "suggestions": {}}, "No readable invoice totals were extracted. Enter and verify the amounts manually."
     if not ocr:
         return {"method": "manual", "suggestions": {}}, "Document saved. Scanned-image OCR needs Azure Document Intelligence: connect it in Settings → Connections, or enter totals manually."
     result = await analyze_document(content, ocr)
-    if result is None:
-        return {"method": "manual", "suggestions": {}}, "Document saved, but OCR did not complete. Download the original and enter the amounts manually."
-    if result == "invalid":
-        return {"method": "manual", "suggestions": {}}, "OCR endpoint configuration is invalid. Document saved; manual review is available."
+    if result is None or result == "invalid":
+        if found:
+            return _with_check("embedded_text", found, "OCR did not complete, so only the file's own text was read. Check the amounts against the original.")
+        return {"method": "manual", "suggestions": {}}, ("OCR endpoint configuration is invalid. Document saved; manual review is available." if result
+                else "Document saved, but OCR did not complete. Download the original and enter the amounts manually.")
+    values, confidence = _ocr_values(result)
+    page_text = suggestions(result.get("content") or "")
+    if thorough:
+        # Best first: amounts that add up, then the most complete reading. OCR wins a tie.
+        readings = [values, page_text, found]
+        best = max(range(3), key=lambda i: (adds_up(readings[i]) is True, sum(k in readings[i] for k in AMOUNT_KEYS), -i))
+        chosen = {k: v for k, v in readings[best].items() if k in AMOUNT_KEYS}
+        if best:
+            confidence = {k: v for k, v in confidence.items() if k not in AMOUNT_KEYS}
+        for key in ("invoice_number", "currency", "period"):
+            value = values.get(key) or found.get(key) or page_text.get(key)
+            if value:
+                chosen[key] = value
+        values = chosen
+    elif not (values.get("net_amount") or values.get("total_amount")):
+        # The invoice model found no totals: read the page text OCR returned.
+        for k in AMOUNT_KEYS:
+            if page_text.get(k):
+                values.setdefault(k, page_text[k])
+    out, message = _with_check("azure_invoice_ocr", values, "OCR suggestions require review. Multiple invoices in one file must be uploaded separately.")
+    return {**out, "confidence": confidence}, message
+
+
+AMOUNT_KEYS = ("net_amount", "tax_amount", "total_amount")
+
+
+def _with_check(method, values, message):
+    ok = adds_up(values)
+    if ok is False:
+        message = "The amounts read do not add up (before tax + tax is not the total). Correct them from the original before saving."
+    return {"method": method, "suggestions": values, "adds_up": ok}, message
+
+
+def _ocr_values(result):
     fields = ((result.get("documents") or [{}])[0]).get("fields", {})
     values = {}
     confidence = {}
@@ -209,11 +319,7 @@ async def extract_invoice(content, extension, ocr=None):
                 values["net_amount"] = f"{net:.2f}"
         except Exception:
             pass
-    if not (values.get("net_amount") or values.get("total_amount")):
-        # The invoice model found no totals: read the page text OCR returned.
-        for k, v in amounts(result.get("content") or "").items():
-            values.setdefault(k, v)
-    return {"method": "azure_invoice_ocr", "suggestions": values, "confidence": confidence}, "OCR suggestions require review. Multiple invoices in one file must be uploaded separately."
+    return values, confidence
 
 
 async def analyze_document(content, ocr, model="prebuilt-invoice"):

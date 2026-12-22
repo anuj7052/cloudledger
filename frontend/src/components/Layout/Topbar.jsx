@@ -5,7 +5,7 @@ import { usePageRefresh } from '../../store/usePageRefresh';
 import { useNav } from '../../store/useNav';
 import { RefreshCw, LogOut, ChevronDown, Calendar, X, FileText, Menu, Search, Coins } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { clearUserData, evictAll, evictApiCache } from '../../utils/persistCache';
+import { clearUserData, evictAll } from '../../utils/persistCache';
 import { getDisplayCurrency, getRateMeta, setDisplayCurrency } from '../../utils/currency';
 import { tenantLabel } from '../../utils/tenantName';
 import SubscriptionPicker from './SubscriptionPicker';
@@ -95,9 +95,8 @@ export default function Topbar() {
    *
    * Re-running the loaders in place could sit for over a minute: a throttled
    * Cost Management call is retried with backoff, and a request that never
-   * settles left the button disabled with no way back. Clearing the cached
-   * answers and reloading the document cannot hang, and guarantees every page
-   * comes back from Azure rather than from localStorage.
+   * settles left the button disabled with no way back. Reloading the
+   * document cannot hang, and `requestFreshData` makes every page read Azure again.
    *
    * The sign-in, an uploaded usage file and the BOQ list are deliberately kept:
    * re-fetching cannot bring those back, so wiping them would turn a refresh
@@ -114,7 +113,7 @@ export default function Topbar() {
        return;
      }
      setRefreshing(true);
-    evictApiCache();
+    // The figures already saved stay on screen until Azure's new ones arrive.
     window.location.reload();
   };
    const busy = refreshing || (!pageRefresh && costLoading);

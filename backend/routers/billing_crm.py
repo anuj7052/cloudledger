@@ -231,7 +231,26 @@ async def linked_snapshot(db, owner, customer_id):
 
 
 async def own_ticket(db, owner, customer_id, ticket_id):
-    """The ticket must belong to this customer (it is in its synced ticket list)."""
+    """The ticket must be in this workspace's ticket list, under this customer or
+    (UNLINKED) under no customer. The saved list decides, so a ticket still opens when
+    the customer's CRM snapshot cannot be read."""
+    unlinked = customer_id == UNLINKED
+    async with db.execute('SELECT * FROM billing_crm_tickets WHERE owner_id=? AND customer_id=? AND ticket_id=?',
+                          (owner, '' if unlinked else customer_id, int(ticket_id))) as cursor:
+        row = await cursor.fetchone()
+    known = [{**dict(row), 'id': row['ticket_id'], 'tags': tags_of(dict(row))}] if row else []
+    if unlinked:
+        if not row:
+            raise HTTPException(404, 'That ticket is not in this workspace\'s ticket list. Sync the tickets and try again.')
+        return {'id': '', 'name': UNLINKED_NAME}, {'tickets': known, 'unlinked': True}
+    if row:
+        customer = await ledger.get_entity(db, owner, 'customer', customer_id)
+        snap = await crm.read_snapshot(owner, customer_id)
+        if not snap:
+            return customer, {'tickets': known, 'unsaved': True}
+        if not any(str(t['id']) == str(ticket_id) for t in snap.get('tickets', [])):
+            snap['tickets'] = [*snap.get('tickets', []), *known]
+        return customer, snap
     customer, snap = await linked_snapshot(db, owner, customer_id)
     if not any(str(t['id']) == str(ticket_id) for t in snap.get('tickets', [])):
         raise HTTPException(404, 'That ticket is not one of this customer\'s tickets.')
@@ -248,9 +267,15 @@ async def store_ticket(owner, customer, snap, ticket, db=None):
         row['resolved_at'] = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     if row.get('status_code') not in (4, 5):
         row['resolved_at'] = ''
+    # One ticket's answer carries no agent or company name: keep the known ones.
+    for key in ('agent', 'company'):
+        row[key] = row.get(key) or before.get(key) or ''
+    if 'tags' in ticket or 'tags' in before:
+        row['tags'] = ticket.get('tags') if ticket.get('tags') is not None else before.get('tags')
     snap['tickets'] = [t for t in snap['tickets'] if str(t['id']) != str(ticket['id'])]
     snap['tickets'].insert(0, row)
-    await crm.write_snapshot(owner, customer['id'], snap)
+    if not (snap.get('unlinked') or snap.get('unsaved')):  # only a full snapshot is written back
+        await crm.write_snapshot(owner, customer['id'], snap)
     if db is not None:
         stamp = snap.get('tickets_synced_at') or snap.get('synced_at') or ''
         marks = ','.join('?' * (len(TICKET_COLUMNS) + 4))
@@ -274,7 +299,8 @@ async def ticket(customer_id: str, ticket_id: int, user=Depends(get_current_user
     await store_ticket(owner, customer, snap, detail, db)
     # The customer's own words only: the description and their replies, not our notes.
     words = [detail.get('subject') or '', detail.get('description') or ''] + [c.get('body') or '' for c in detail.get('conversations') or [] if c.get('incoming') and not c.get('private')]
-    await ticket_requests(db, owner, customer_id, detail, '\n'.join(words))
+    if customer['id']:
+        await ticket_requests(db, owner, customer_id, detail, '\n'.join(words))
     await db.commit()
     return detail
 
